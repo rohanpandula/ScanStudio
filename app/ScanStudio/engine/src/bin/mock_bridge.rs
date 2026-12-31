@@ -1227,6 +1227,10 @@ fn spawn_scan_worker(
         }
 
         let total_slots = slots.len() as u32;
+        let stop_after = std::env::var("MOCK_BRIDGE_STOP_AFTER_RECEIPT")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok());
+        let mut stopped = false;
         let mut completed_slots: Vec<u32> = Vec::new();
         let mut failed_slots: Vec<u32> = Vec::new();
         let mut skipped_slots: Vec<u32> = Vec::new();
@@ -1316,6 +1320,10 @@ fn spawn_scan_worker(
                 },
             );
             completed_slots.push(slot);
+            if stop_after == Some(slot) {
+                stopped = true;
+                break;
+            }
 
             // 12-02: deterministic mid-batch bridge death. The short sleep
             // gives the stdout writer thread time to drain and flush the
@@ -1335,7 +1343,7 @@ fn spawn_scan_worker(
                     completed: completed_slots,
                     failed: failed_slots,
                     skipped: skipped_slots,
-                    stopped: false,
+                    stopped,
                 },
             },
         );

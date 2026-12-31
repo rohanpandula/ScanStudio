@@ -448,6 +448,7 @@ private struct WorkspaceErrorBanner: View {
     @State private var diagnosticBundleSaveError: String?
     @State private var diagnosticPreviewConsent: DiagnosticPreviewConsent?
     @State private var didOfferUnverifiedDiagnosticBundle = false
+    @State private var attendedReview: SessionModel.AttendedReview?
 
     private var isLoadingManualPlacement: Bool {
         sessionModel.manualPlacementStripState == .loading
@@ -466,10 +467,6 @@ private struct WorkspaceErrorBanner: View {
     /// run and revalidates its preview/connection before exposing this action.
     private var showsApproveEveryFrameAction: Bool {
         sessionModel.canApproveEveryFrameAndScan
-    }
-
-    private var isApprovingEveryFrame: Bool {
-        sessionModel.approvingFrameIndex != nil
     }
 
     private var offersUnverifiedDiagnosticBundle: Bool {
@@ -568,49 +565,32 @@ private struct WorkspaceErrorBanner: View {
                             .help("Draw your own frame boundaries on the captured film strip")
                         }
 
-                        // Attended binding (feed-detector round; issues
-                        // #24/#16/#42). The operator is standing at the
-                        // scanner looking at correct thumbnails the
-                        // detector could not fully corroborate. This
-                        // approves every selected frame against the exact
-                        // preview they reviewed and re-issues the scan.
-                        if showsApproveEveryFrameAction {
-                            Button {
-                                Task {
-                                    await sessionModel.approveEveryFrameAndScan()
-                                }
-                            } label: {
-                                if isApprovingEveryFrame {
-                                    HStack(spacing: 6) {
-                                        ProgressView().controlSize(.small)
-                                        Text("Approving Frames…")
-                                    }
-                                } else {
-                                    Label(
-                                        "Approve every frame and scan",
-                                        systemImage: "checkmark.seal"
-                                    )
-                                }
+                        if let offer = sessionModel.attendedReview {
+                            AttendedReviewButton(count: offer.frames.count) {
+                                attendedReview = offer
                             }
-                            .buttonStyle(.bordered)
-                            .tint(.scanStudioAmber)
-                            .font(.system(size: 11, weight: .medium))
-                            .disabled(isApprovingEveryFrame)
-                            .help(
-                                "Confirm the failed run's original previewed frames and "
-                                + "retry that exact ordered batch once"
-                            )
                         }
                     }
                     .padding(10)
                     .background(Color.scanStudioRaised, in: RoundedRectangle(cornerRadius: 6))
-                    .accessibilityElement(children: .combine)
-                    .accessibilityLabel(
-                        presentation.probableCause.map { "Probable cause: \($0)" }
-                            ?? (showsApproveEveryFrameAction
-                                ? "Approving every frame yourself is available"
-                                : "Manual frame placement is available")
-                    )
+                    .accessibilityElement(children: .contain)
+                    .sheet(item: $attendedReview) { offer in
+                        AttendedReviewSheet(
+                            frames: offer.frames,
+                            images: offer.previews.compactMapValues { thumbnail in
+                                guard let path = thumbnail.imagePath else { return nil }
+                                return ThumbnailImageCache.image(atPath: path)
+                            },
+                            isCurrent: sessionModel.attendedReview == offer,
+                            cancel: { attendedReview = nil },
+                            confirm: {
+                                attendedReview = nil
+                                Task {
+                                    await sessionModel.approveEveryFrameAndScan(reviewID: offer.id)
+                                }
+                            }
+                        )
+                    }
                 }
 
                 if offersUnverifiedDiagnosticBundle {

@@ -16,7 +16,7 @@ Contract between the SwiftUI app and the `scanstudio-engine` subprocess. This fi
 
 ## Error codes
 
-`UNKNOWN_METHOD`, `INVALID_PARAMS`, `UNKNOWN_DEVICE`, `NOT_CONNECTED`, `ALREADY_CONNECTED`, `NO_MEDIA`, `SCANNER_BUSY`, `UNKNOWN_JOB`, `FEED_JAM` (recoverable: true), `FILM_FEED_INTERRUPTED`, `INTERNAL`, `PROJECT_NOT_FOUND`, `PROJECT_ALREADY_EXISTS`, `MANIFEST_INVALID`, `ARCHIVE_COLLISION`, `MANUAL_REVIEW_REQUIRED`, `HW_MOTION_NOT_ARMED`, `EJECT_FAILED`, `FEEDER_PARKED`, `NO_PREVIEW`, `ADAPTER_UNSUPPORTED`, `FINGERPRINT_REFUSED`, `REFEED_REQUIRED`, `ROLL_MISMATCH`, `TRANSPORT_SMEAR_DETECTED`, `GEOMETRY_VALIDATION_ERROR`, `SPLIT_ALIGNMENT_ERROR`, `BATCH_INTEGRITY_ERROR`, `NOT_IMPLEMENTED`.
+`UNKNOWN_METHOD`, `INVALID_PARAMS`, `UNKNOWN_DEVICE`, `NOT_CONNECTED`, `ALREADY_CONNECTED`, `NO_MEDIA`, `SCANNER_BUSY`, `UNKNOWN_JOB`, `FEED_JAM` (recoverable: true), `FILM_FEED_INTERRUPTED`, `INTERNAL`, `PROJECT_NOT_FOUND`, `PROJECT_ALREADY_EXISTS`, `MANIFEST_INVALID`, `ARCHIVE_COLLISION`, `MANUAL_REVIEW_REQUIRED`, `ATTENDED_BINDING_REQUIRED`, `HW_MOTION_NOT_ARMED`, `EJECT_FAILED`, `FEEDER_PARKED`, `NO_PREVIEW`, `ADAPTER_UNSUPPORTED`, `FINGERPRINT_REFUSED`, `REFEED_REQUIRED`, `ROLL_MISMATCH`, `TRANSPORT_SMEAR_DETECTED`, `GEOMETRY_VALIDATION_ERROR`, `SPLIT_ALIGNMENT_ERROR`, `BATCH_INTEGRITY_ERROR`, `NOT_IMPLEMENTED`.
 
 > **D-20/HEAD-12 (additive, 2026-09-07):** the ten codes above from `NO_PREVIEW` through `NOT_IMPLEMENTED` are a direct, same-named passthrough of the bridge's own `ErrorCode` vocabulary (`bridge/src/scanstudio_bridge/protocol.py`) for a bridge-sourced scan-time failure (`scan.error`/`scan.frameFailed`/`hardware.anomaly`). Previously every one of these flattened to `INTERNAL` client-side — the exact defect that turned a real-hardware `ROLL_MISMATCH` batch abort into an undiagnosable `INTERNAL` on 27 frames on 2026-09-07. `map_bridge_error_code_str` keeps `_ => INTERNAL` only as the fallback for a bridge string outside this closed vocabulary.
 
@@ -97,6 +97,8 @@ BRIDGE.md's scanner-addressable slot. This request is non-motion: it does not
 preview, scan, eject, check the motion latch, or refresh device status. It is
 scoped to the currently open bridge device session and is never retried after
 that session is lost.
+
+Only an exact batch of `ATTENDED_BINDING_REQUIRED` failures can offer attended review. All requested frames must fail before capture, with no completed, skipped or unattempted frames and no stop. Show the original ordered previews before obtaining a new operator confirmation. Canceling issues no command. Recheck the offer, settings, connection and preview before approval and after each reply. One confirmation allows at most one retry. A missing preview requires a new preview.
 
 `attended` (additive, 2026-08-13 — feed-detector round; issues #24, #16, #42)
 defaults to `false` and is omitted from the wire entirely when false, so an

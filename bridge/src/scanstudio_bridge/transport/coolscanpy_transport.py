@@ -1700,10 +1700,10 @@ class CoolscanPyTransport:
                             if self._stop_requested:
                                 raise coolscanpy.SafeStopRequested("scan job stopped before batch reservation")
                             batch_slots = (
-                                remaining[:1]
+                                tuple(remaining[:1])
                                 if frame_exposure_overrides_10ns is not None
                                 or (hold_exposure and held_ticks is None)
-                                else remaining
+                                else tuple(remaining)
                             )
                             batch_kwargs = dict(scan_kwargs)
                             if frame_exposure_overrides_10ns is not None:
@@ -1852,6 +1852,46 @@ class CoolscanPyTransport:
                     # it, exactly like every other failure path this plan
                     # instruments.
                     failed_slot = exc.slot
+                    if (
+                        type(failed_slot) is not int
+                        or failed_slot not in batch_slots
+                        or failed_slot not in remaining
+                    ):
+                        raise BridgeError(
+                            ErrorCode.BATCH_INTEGRITY_ERROR,
+                            "CoolscanPy reported an unbound manual-review slot",
+                        ) from exc
+                    # Only the driver's explicit, eager refusal covers the
+                    # entire requested set. An older driver, a flagged frame
+                    # or stale approval cannot authorize an attended retry.
+                    if type(exc) is getattr(coolscanpy.Roll, "AttendedBindingRequired", None):
+                        reported = getattr(exc, "requested_slots", None)
+                        if (
+                            batch_iterator is not None
+                            or type(reported) is not tuple
+                            or any(type(slot) is not int for slot in reported)
+                            or reported != batch_slots
+                        ):
+                            raise BridgeError(
+                                ErrorCode.BATCH_INTEGRITY_ERROR,
+                                "Unbound attended review request",
+                            ) from exc
+                        if self._stop_requested:
+                            stopped = True
+                            break
+                        # A hold or override can split a job. Do not infer a
+                        # refusal on unvalidated slots or scan a reduced set.
+                        if remaining != sorted_slots or reported != tuple(sorted_slots):
+                            raise BridgeError(ErrorCode.MANUAL_REVIEW_REQUIRED, str(exc)) from exc
+                        for slot in reported:
+                            failed.append(slot)
+                            failure_reasons[slot] = {
+                                "reason_class": type(exc).__name__,
+                                "reason_message": str(exc),
+                                "code": ErrorCode.ATTENDED_BINDING_REQUIRED.value,
+                            }
+                        remaining.clear()
+                        break
                     failed.append(failed_slot)
                     failure_reasons[failed_slot] = {
                         "reason_class": type(exc).__name__,

@@ -6,6 +6,34 @@ import Testing
 
 @Suite("Engine client deadlines", .serialized)
 struct EngineClientDeadlineTests {
+    @Test("the pipe preserves numbered events and drains the final receipt before EOF")
+    func orderedEngineEventsAndEOF() async throws {
+        let fixture = try SilentEngineFixture()
+        defer { fixture.remove() }
+        let script = #"""
+        #!/bin/sh
+        exec /usr/bin/awk 'BEGIN {
+            for (i = 1; i <= 2048; i++) {
+                printf "{\"event\":\"tile.%d\",\"payload\":\"%02048d\"}\n", i, i
+                fflush()
+            }
+            print "{\"event\":\"receipt\"}"
+        }'
+        """#
+        try Data(script.utf8).write(to: fixture.executableURL)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fixture.executableURL.path)
+        let expected = (1...2048).map { "tile.\($0)" } + ["receipt", "engine.terminated"]
+        for _ in 0..<4 {
+            let client = try EngineClient(engineURL: fixture.executableURL)
+            var names: [String] = []
+            for await event in client.events { names.append(event.name) }
+            #expect(names.count == expected.count)
+            #expect(names.elementsEqual(expected))
+            #expect(names.suffix(2) == ["receipt", "engine.terminated"])
+            await client.terminate()
+        }
+    }
+
     @Test("a silent engine request fails with a typed deadline error")
     func silentRequestTimesOut() async throws {
         let fixture = try SilentEngineFixture()

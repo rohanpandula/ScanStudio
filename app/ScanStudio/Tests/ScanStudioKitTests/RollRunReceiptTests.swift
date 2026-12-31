@@ -19,6 +19,54 @@ import Testing
 
 @Suite("Control run receipt")
 struct RollRunReceiptTests {
+    @Test("only a matching archived receipt for every selected frame can advance the hopper")
+    func hopperRequiresFrameReceipts() throws {
+        func check(
+            completed: [Int] = [1, 3], failed: [Int] = [], received: [Int] = [1, 3],
+            skipped: [Int] = [], tail: [Int] = [], errors: [String: String] = [:],
+            pending: Int = 0, state: JobState = .completed, id: String = "roll"
+        ) -> ControlRunReceipt {
+            var receipt = ControlRunReceipt()
+            receipt.frames = .init(selected: [1, 3], skipped: [2])
+            receipt.receiptPath = "saved.json"
+            receipt.jobId = "roll"
+            receipt.jobState = "completed"
+            receipt.accountForHopper(ControlJobResult(
+                jobId: id, jobState: state, completedFrameCount: 2, pendingFrameCount: pending,
+                receiptCount: received.count, frameErrorCodes: errors, finishedAt: "2026-10-10T10:00:00Z",
+                notAttemptedFrames: tail, skippedFrames: skipped, completedFrames: completed,
+                failedFrames: failed, receiptedFrames: received
+            ))
+            return receipt
+        }
+        #expect(check().canAdvanceHopper)
+        #expect(check(skipped: [2]).canAdvanceHopper)
+        #expect(check(failed: [3]).outstandingFrames == [3])
+        #expect(check(errors: ["1": "FEED"]).outstandingFrames == [1])
+        #expect(check(skipped: [3]).outstandingFrames == [3])
+        #expect(check(tail: [3]).outstandingFrames == [3])
+        #expect(check(received: [1]).outstandingFrames == [3])
+        #expect(check(received: [3, 3]).outstandingFrames == [1])
+        #expect(!check(received: [1, 3, 3]).canAdvanceHopper)
+        #expect(!check(completed: [1, 2, 3]).canAdvanceHopper)
+        #expect(!check(pending: 1).canAdvanceHopper)
+        #expect(!check(state: .stopped).canAdvanceHopper)
+        #expect(!check(state: .failed).canAdvanceHopper)
+        #expect(!check(id: "other").canAdvanceHopper)
+        var receipt = check()
+        receipt.receiptPath = nil
+        #expect(!receipt.canAdvanceHopper)
+        receipt.receiptPath = "saved.json"
+        receipt.accountForHopper(nil)
+        #expect(!receipt.canAdvanceHopper)
+        receipt.accountForHopper(ControlJobResult(
+            jobId: "roll", jobState: .completed, completedFrameCount: 2, pendingFrameCount: 0,
+            receiptCount: 2, finishedAt: "2026-10-10T10:00:00Z"
+        ))
+        #expect(!receipt.canAdvanceHopper)
+        #expect(try JSONDecoder().decode(ControlRunReceipt.self, from: receipt.encodedJSON()).outstandingFrames == [1, 3])
+    }
+
     // MARK: - Stop-at-first-failure (SAFE-02's own data-shape contract)
 
     @Test("a refusal recorded mid-walk leaves nothing after it, and its own exit code is what a caller reads back")

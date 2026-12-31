@@ -3433,6 +3433,128 @@ def test_start_scan_succeeds_immediately_after_preview_when_transport_reports_a_
     assert roll.scan_many_calls == [(1,)]
 
 
+@pytest.mark.parametrize("reported", [(1, 3), (3, 1), (1,), (1, 2), (True, 3)])
+def test_attended_binding_requires_exact_batch(tmp_path, monkeypatch, reported):
+    roll = _FakeRoll(thumbnails=[_fake_thumbnail(i) for i in (1, 2, 3)])
+    transport, _ = _opened_transport(monkeypatch, roll)
+    transport.preview(domain.Material.COLOR_NEGATIVE, None, lambda _t: None)
+
+    def refuse(slots, **kwargs):
+        roll.scan_many_calls.append(tuple(slots))
+        raise coolscanpy.Roll.AttendedBindingRequired(
+            "words can change", slot=3, requested_slots=reported
+        )
+
+    monkeypatch.setattr(roll, "scan_many", refuse)
+    args = dict(
+        slots=[3, 1],
+        recipe=domain.FIXED_COLOR_NEGATIVE_RECIPE,
+        output=_output(tmp_path),
+        on_progress=lambda _p: None,
+        on_retry=lambda *a: pytest.fail("unexpected retry"),
+        on_frame=lambda *a: pytest.fail("unexpected frame"),
+    )
+    if reported == (1, 3) and type(reported[0]) is int:
+        summary = transport.start_scan(**args)
+        assert summary.failed == (1, 3)
+        assert summary.completed == summary.skipped == ()
+        assert not summary.stopped
+        assert summary.failure_reasons == {
+            i: {
+                "reason_class": "AttendedBindingRequired",
+                "reason_message": "words can change",
+                "code": "ATTENDED_BINDING_REQUIRED",
+            }
+            for i in (1, 3)
+        }
+    else:
+        with pytest.raises(BridgeError) as err:
+            transport.start_scan(**args)
+        assert err.value.code == ErrorCode.BATCH_INTEGRITY_ERROR
+    assert roll.scan_many_calls == [(1, 3)]
+    assert not any(p.is_file() for p in tmp_path.rglob("*"))
+
+
+@pytest.mark.parametrize("partial", [False, True])
+def test_attended_binding_never_upgrades_manual_or_late_failures(tmp_path, monkeypatch, partial):
+    roll = _FakeRoll(thumbnails=[_fake_thumbnail(i) for i in (1, 2)])
+    transport, _ = _opened_transport(monkeypatch, roll)
+    transport.preview(domain.Material.COLOR_NEGATIVE, None, lambda _t: None)
+
+    def refuse(slots, **kwargs):
+        if partial:
+            def late_failure():
+                raise coolscanpy.Roll.AttendedBindingRequired(
+                    "already started", slot=1, requested_slots=(1, 2)
+                )
+                yield  # pragma: no cover
+
+            return late_failure()
+        raise coolscanpy.ManualReviewRequired(
+            "approve every requested frame", slot=slots[0]
+        )
+
+    monkeypatch.setattr(roll, "scan_many", refuse)
+    args = dict(
+        slots=[1, 2],
+        recipe=domain.FIXED_COLOR_NEGATIVE_RECIPE,
+        output=_output(tmp_path),
+        on_progress=lambda _p: None,
+        on_retry=lambda *a: pytest.fail("unexpected retry"),
+        on_frame=lambda *a: pytest.fail("unexpected frame"),
+    )
+    if partial:
+        with pytest.raises(BridgeError) as err:
+            transport.start_scan(**args)
+        assert err.value.code == ErrorCode.BATCH_INTEGRITY_ERROR
+    else:
+        summary = transport.start_scan(**args)
+        assert summary.failed == (1, 2)
+        assert all(
+            r["code"] == "MANUAL_REVIEW_REQUIRED"
+            for r in summary.failure_reasons.values()
+        )
+
+
+@pytest.mark.parametrize("mode", ["split", "stopped", "mixed"])
+def test_attended_binding_never_promotes_an_incomplete_request(tmp_path, monkeypatch, mode):
+    roll = _FakeRoll(thumbnails=[_fake_thumbnail(i) for i in (1, 2)])
+    transport, _ = _opened_transport(monkeypatch, roll)
+    transport.preview(domain.Material.COLOR_NEGATIVE, None, lambda _t: None)
+
+    def refuse(slots, **kwargs):
+        roll.scan_many_calls.append(tuple(slots))
+        if mode == "mixed" and 1 in slots:
+            raise coolscanpy.ManualReviewRequired("visual review", slot=1)
+        if mode == "stopped":
+            transport.request_stop()
+        raise coolscanpy.Roll.AttendedBindingRequired(
+            "review the batch", slot=slots[0], requested_slots=tuple(slots)
+        )
+
+    monkeypatch.setattr(roll, "scan_many", refuse)
+    args = dict(
+        slots=[1, 2],
+        recipe=dataclasses.replace(
+            domain.FIXED_COLOR_NEGATIVE_RECIPE, auto_exposure=mode != "split"
+        ),
+        output=_output(tmp_path),
+        on_progress=lambda _p: None,
+        on_retry=lambda *a: pytest.fail("unexpected retry"),
+        on_frame=lambda *a: pytest.fail("unexpected frame"),
+    )
+    if mode == "stopped":
+        result = transport.start_scan(**args)
+        assert result.stopped and not result.failure_reasons
+        assert roll.scan_many_calls == [(1, 2)]
+    else:
+        with pytest.raises(BridgeError) as err:
+            transport.start_scan(**args)
+        assert err.value.code == ErrorCode.MANUAL_REVIEW_REQUIRED
+        expected = [(1,)] if mode == "split" else [(1, 2), (2,)]
+        assert roll.scan_many_calls == expected
+
+
 def test_start_scan_manual_review_required_marks_slot_failed_and_continues(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

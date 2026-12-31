@@ -823,6 +823,32 @@ struct ControlChannelMotionRoutingTests {
         #expect(await stub.recordedMethods.isEmpty)
     }
 
+    @Test("A completion received before scan.start replies still reports the admitted job ID")
+    @MainActor
+    func completedBeforeReplyKeepsID() async {
+        let (model, stub, dispatcher) = await makeDispatcher()
+        await greet(dispatcher)
+        #expect(await prepareMotionRoutingScanReadiness(model))
+        await stub.clearLog()
+        await stub.hold("scan.start")
+        let first = Task { @MainActor in
+            await dispatcher.handle(.scanStart(id: 9, params: ControlScanStartParams(motionConfirmed: true)))
+        }
+        await stub.waitForRequestCount("scan.start", 1)
+        let raw = #"{"event":"scan.completed","payload":{"jobId":"motion-routing-job","summary":{"completed":[1],"failed":[],"skipped":[],"stopped":false}}}"#
+        model.handle(event: EngineEvent(name: "scan.completed", rawLine: Data(raw.utf8)))
+        await stub.release("scan.start")
+        guard case .success(9, .scanOutcome(let outcome)) = await first.value else {
+            Issue.record("Expected a successful admission")
+            return
+        }
+        #expect(outcome.outcome == "started")
+        #expect(outcome.jobId == "motion-routing-job")
+        #expect(model.jobId == nil)
+        #expect(model.terminalJob(id: "motion-routing-job")?.jobState == .completed)
+        #expect(await stub.requestCounts["scan.start"] == 1)
+    }
+
     @Test("scan.start routes to startMockScan(), reaches scan.start, and refuses a concurrent second request")
     @MainActor
     func scanStartRoutesAndRefusesConcurrentSecondRequest() async {

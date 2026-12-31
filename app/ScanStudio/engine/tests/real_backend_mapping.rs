@@ -2766,6 +2766,61 @@ fn scan_frame_failed_maps_per_frame_failure_and_stays_non_terminal() {
     assert!(summary["completed"].as_array().unwrap().is_empty());
 }
 
+#[test]
+fn scan_frame_failed_attended_binding_requires_explicit_review() {
+    let backend = Arc::new(
+        RealLs5000::new_with_env(
+            mock_bridge_bin(),
+            GENEROUS_TIMEOUT,
+            &[
+                ("MOCK_BRIDGE_EMIT_FRAME_FAILED", "1"),
+                ("MOCK_BRIDGE_EMIT_FRAME_FAILED_CODE", "ATTENDED_BINDING_REQUIRED"),
+            ],
+        )
+        .expect(
+            "RealLs5000::new_with_env should succeed — MOCK_BRIDGE_EMIT_FRAME_FAILED doesn't affect bridge.hello/device.list",
+        ),
+    );
+    backend
+        .connect(DEVICE_ID, &ConnectOptions::default())
+        .expect("connect should succeed");
+
+    let (tx, rx) = mpsc::channel();
+    RealLs5000::scan_start(
+        &backend,
+        vec![1],
+        valid_capture_recipe(),
+        domain::ProcessingRecipe::default(),
+        isolated_output_recipe(),
+        std::collections::HashMap::new(),
+        None,
+        tx,
+    )
+    .expect("scan_start should succeed");
+
+    let events = drain_events(&rx, "scan.completed", GENEROUS_TIMEOUT);
+
+    let frame_state_failed = events
+        .iter()
+        .find(|event| {
+            event["event"] == "scan.frameState"
+                && event["payload"]["frameIndex"] == 1
+                && event["payload"]["state"] == "failed"
+        })
+        .unwrap_or_else(|| {
+            panic!("expected slot 1's scan.frameFailed to surface as a frame failure: {events:#?}")
+        });
+    assert_eq!(
+        frame_state_failed["payload"]["error"]["code"],
+        "ATTENDED_BINDING_REQUIRED"
+    );
+    assert_eq!(frame_state_failed["payload"]["error"]["recoverable"], false);
+    assert_eq!(
+        events.last().unwrap()["payload"]["summary"]["failed"],
+        serde_json::json!([1])
+    );
+}
+
 /// Proves `derive_supported_multisample_passes` now reads
 /// `capabilities.supported_multisample_passes` off the wire (Task 3) —
 /// `mock_bridge`'s `fixed_device_info()` (Task 2) reports
@@ -3056,4 +3111,62 @@ fn scan_start_persists_frame_receipts_to_manifest_for_real_hardware() {
     }
 
     let _ = std::fs::remove_dir_all(&project_directory);
+}
+
+#[test]
+fn stop_after_a_saved_frame_reports_only_the_unfinished_tail() {
+    for (after, failed, state, completed, pending) in [
+        ("1", "", "stopped", vec![1], vec![2]),
+        ("2", "", "completed", vec![1, 2], vec![]),
+        ("2", "1", "failed", vec![2], vec![3]),
+    ] {
+        let backend = Arc::new(
+            RealLs5000::new_with_env(
+                mock_bridge_bin(),
+                GENEROUS_TIMEOUT,
+                &[
+                    ("MOCK_BRIDGE_STOP_AFTER_RECEIPT", after),
+                    ("MOCK_BRIDGE_SCAN_FAILED_SLOTS", failed),
+                ],
+            )
+            .expect("mock bridge"),
+        );
+        backend
+            .connect(DEVICE_ID, &ConnectOptions::default())
+            .unwrap();
+        let (tx, rx) = mpsc::channel();
+        RealLs5000::scan_start(
+            &backend,
+            if failed.is_empty() { vec![1, 2] } else { vec![1, 2, 3] },
+            valid_capture_recipe(),
+            domain::ProcessingRecipe::default(),
+            isolated_output_recipe(),
+            std::collections::HashMap::new(),
+            None,
+            tx,
+        )
+        .expect("mock scan");
+        let events = drain_events(&rx, "scan.completed", GENEROUS_TIMEOUT);
+        let terminal = events
+            .iter()
+            .rev()
+            .find(|e| e["event"] == "scan.jobState")
+            .expect("job state");
+        let summary = &events.last().unwrap()["payload"]["summary"];
+        assert_eq!(terminal["payload"]["state"], state);
+        assert_eq!(summary["stopped"], state == "stopped");
+        assert_eq!(summary["completed"], serde_json::json!(completed));
+        assert_eq!(
+            summary["failed"],
+            if failed.is_empty() { serde_json::json!([]) } else { serde_json::json!([1]) }
+        );
+        let remaining = summary["notAttempted"].as_array().cloned().unwrap_or_default();
+        assert_eq!(serde_json::json!(remaining), serde_json::json!(pending));
+        let saved: Vec<_> = events
+            .iter()
+            .filter(|e| e["event"] == "scan.frameCompleted")
+            .map(|e| e["payload"]["frameIndex"].clone())
+            .collect();
+        assert_eq!(serde_json::json!(saved), serde_json::json!(completed));
+    }
 }

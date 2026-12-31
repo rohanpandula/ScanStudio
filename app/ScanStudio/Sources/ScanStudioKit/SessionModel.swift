@@ -396,6 +396,9 @@ struct TerminalJobRecord: Equatable, Sendable {
     let frameErrorMessages: [Int: String]
     let notAttemptedFrames: [Int]
     let skippedFrames: [Int]
+    let completedFrames: [Int]
+    let failedFrames: [Int]
+    let receiptedFrames: [Int]
     let finishedAt: String
 }
 
@@ -433,7 +436,9 @@ public final class SessionModel {
     /// mint one attended-recovery offer. Mutable selection never participates.
     private struct ActiveScanAuthorization {
         let jobId: String
-        let frames: [Int]
+        let previews: [Int: Thumbnail]
+        let request: ScanStartParams
+        var frames: [Int] { request.frames }
         let previewOperationId: String
         let connectionEpoch: UInt64
         let isAttendedRetry: Bool
@@ -444,8 +449,10 @@ public final class SessionModel {
     /// create duplicate approval sequences or duplicate scanner movement.
     private struct AttendedScanRecoveryAuthorization {
         let id: UUID
+        let previews: [Int: Thumbnail]
         let sourceJobId: String
-        let frames: [Int]
+        let request: ScanStartParams
+        var frames: [Int] { request.frames }
         let previewOperationId: String
         let connectionEpoch: UInt64
     }
@@ -565,7 +572,6 @@ public final class SessionModel {
     private var pendingScanStart: PendingScanStart?
     @ObservationIgnored
     private var activeScanAuthorization: ActiveScanAuthorization?
-    @ObservationIgnored
     private var attendedScanRecoveryAuthorization:
         AttendedScanRecoveryAuthorization?
     @ObservationIgnored
@@ -850,7 +856,19 @@ public final class SessionModel {
     public private(set) var frameAttempts: [Int: Int] = [:]
     public private(set) var frameTransportSmearReasons: [Int: String] = [:]
     public private(set) var scanSummary: ScanSummary?
-    public private(set) var lastErrorMessage: String?
+    // A repeated message can belong to a new refusal. Count reports even
+    // when the wording is the same, without driving extra UI observations.
+    @ObservationIgnored private(set) var failureSequence: UInt64 = 0
+    public private(set) var lastErrorMessage: String? {
+        didSet {
+            if lastErrorMessage != nil { failureSequence &+= 1 }
+        }
+    }
+
+    // Buffered completion can clear jobId during beginJob itself. Preserve
+    // admission separately so the caller gets its own ID after a fast scan.
+    @ObservationIgnored private(set) var admissionSequence: UInt64 = 0
+    @ObservationIgnored private(set) var lastAdmittedJobId: String?
     /// Retains the most recent engine failure's typed payload, set only by
     /// `recordOperationFailure`, so the control channel can pass the
     /// engine's own `code`/`recoverable` flag through verbatim (OUT-03).
@@ -880,6 +898,23 @@ public final class SessionModel {
     public private(set) var diagnosticEvidenceAvailability:
         DiagnosticEvidenceAvailability?
     private var diagnosticEvidenceByKey: [String: DiagnosticEvidenceArtifact] = [:]
+
+    /// The sheet can review only the original request, in its original order.
+    /// Its ID prevents a stale window from approving a later offer.
+    public struct AttendedReview: Identifiable, Equatable, Sendable {
+        public let id: UUID
+        public let frames: [Int]
+        public let previews: [Int: Thumbnail]
+    }
+
+    public var attendedReview: AttendedReview? {
+        guard canApproveEveryFrameAndScan,
+              let current = attendedScanRecoveryAuthorization
+        else { return nil }
+        return AttendedReview(
+            id: current.id, frames: current.frames, previews: current.previews
+        )
+    }
 
     /// Model-authoritative attended eligibility. The presentation policy may
     /// explain a typed code, but only this snapshot/state check can authorize
@@ -1272,24 +1307,54 @@ public final class SessionModel {
             softwareDustRemovalBw: softwareDustRemovalBw && scanFilmProcess == .bwNegative
         )
     }
-    public var outputRecipe: OutputRecipe {
+    public var outputRecipe: OutputRecipe { outputRecipe(base: saveLocation) }
+
+    public var outputFolderGuidance: String? {
+        guard let root = projectDirectory, !saveLocation.isEmpty else { return nil }
+        return RollOutputFolder.restriction(root: root, outputs: outputRecipe)
+    }
+
+    public var outputFolderPrompt: String {
+        guard let root = projectDirectory else { return "Save the roll first." }
+        return RollOutputFolder.prompt(root: root, outputs: outputRecipe)
+    }
+
+    /// Returns guidance on rejection. Keep the last valid selection intact.
+    public func chooseOutputFolder(_ folder: URL, forRoll root: String) -> String? {
+        guard project != nil, root == projectDirectory else {
+            return "The roll changed. Choose a folder for the current roll."
+        }
+        switch RollOutputFolder.selection(folder: folder, root: root, preview: outputRecipe(base:)) {
+        case .success(let path):
+            saveLocation = path
+            return nil
+        case .failure(let problem):
+            return problem.message
+        }
+    }
+
+    // Preview the complete destinations before publishing a picker choice.
+    private func outputRecipe(base saveLocation: String) -> OutputRecipe {
+        // Never persist a custom base into disabled outputs. In particular,
+        // after reopening a raw-only export the roll must retain its original
+        // master and derivative folders when those outputs are re-enabled.
         let masterDestination = OutputDestination.destination(
-            base: saveLocation,
+            base: masterTIFFEnabled ? saveLocation : "",
             subfolder: saveEachOutputInOwnFolder ? masterFolderName : nil,
             fallback: archiveDestination
         )
         let positiveDestination = OutputDestination.destination(
-            base: saveLocation,
+            base: positiveEnabled ? saveLocation : "",
             subfolder: saveEachOutputInOwnFolder ? positiveTiffFolderName : nil,
             fallback: self.positiveDestination
         )
         let rawDestination = OutputDestination.destination(
-            base: saveLocation,
+            base: rawExportEnabled ? saveLocation : "",
             subfolder: saveEachOutputInOwnFolder ? rawExportFolderName : nil,
             fallback: rawExportDestination
         )
         let jpegDestination = OutputDestination.destination(
-            base: saveLocation,
+            base: previewEnabled ? saveLocation : "",
             subfolder: saveEachOutputInOwnFolder ? positiveJPEGFolderName : nil,
             fallback: previewDestination
         )
@@ -1408,6 +1473,9 @@ public final class SessionModel {
             digitalIce: digitalIceEnabled,
             digitalIceMode: digitalIceMode,
             softwareDustRemovalBw: softwareDustRemovalBw,
+            masterTiff: masterTIFFEnabled,
+            fullCapturePackage: fullCapturePackageEnabled,
+            rawExport: rawExportEnabled,
             positiveTiff: positiveEnabled,
             positiveJPEG: previewEnabled,
             positiveFileFormat: positiveFileFormat,
@@ -1437,6 +1505,9 @@ public final class SessionModel {
         digitalIceEnabled = values.digitalIce
         digitalIceMode = values.digitalIceMode
         softwareDustRemovalBw = values.softwareDustRemovalBw
+        masterTIFFEnabled = values.masterTiff
+        fullCapturePackageEnabled = values.fullCapturePackage
+        rawExportEnabled = values.rawExport
         positiveEnabled = values.positiveTiff
         previewEnabled = values.positiveJPEG
         positiveFileFormat = values.positiveFileFormat
@@ -1506,13 +1577,18 @@ public final class SessionModel {
     /// The shared readiness decision used by every scan-start path and both
     /// scan controls. A preview is required as well as media presence: a
     /// carrier alone does not establish usable frame registration.
-    public func scanReadiness(for requestedFrames: [Int]) -> ScanReadinessPolicy.Decision {
+    public func scanReadiness(
+        for requestedFrames: [Int], outputs: OutputRecipe? = nil
+    ) -> ScanReadinessPolicy.Decision {
         let validTargets = Set(validFrameIndices)
         let hasValidTarget = ScanReadinessPolicy.allTargetsAreStructurallyValid(
             requestedFrames,
             validFrameIndices: validTargets,
             excludedFrameIndices: excludedFrameIndices
         )
+        if let reason = outputFolderGuidance {
+            return .outputFolderRequired(reason)
+        }
         return ScanReadinessPolicy.evaluate(.init(
             isConnected: status?.connected == true,
             hasPreviewedMedia:
@@ -1533,7 +1609,7 @@ public final class SessionModel {
             isAcquiringPreviews: isAcquiringThumbnails,
             hasActiveJob: isJobActive || jobId != nil,
             isAdjustingFrameAlignment: pendingFrameAlignmentAdjustment != nil
-        ))
+        ), outputs: outputs ?? outputRecipe)
     }
 
     public init(
@@ -1557,6 +1633,7 @@ public final class SessionModel {
         if let savedTemplate = preferences.string(forKey: Self.filenameTemplateDefaultKey),
            !savedTemplate.isEmpty {
             archiveFilenameTemplate = savedTemplate
+            rawExportFilenameTemplate = savedTemplate
             positiveFilenameTemplate = savedTemplate
             previewFilenameTemplate = savedTemplate
         }
@@ -2429,11 +2506,12 @@ public final class SessionModel {
     /// binding, an approval error, or a readiness change all stop before
     /// `scan.start`.
     @discardableResult
-    public func approveEveryFrameAndScan() async -> Bool {
+    public func approveEveryFrameAndScan(reviewID: UUID? = nil) async -> Bool {
         guard pendingAttendedScanApproval == nil,
               pendingManualReviewApproval == nil,
               pendingScanStart == nil,
               let authorization = attendedScanRecoveryAuthorization,
+              reviewID == nil || reviewID == authorization.id,
               attendedRecoveryAuthorizationIsCurrent(authorization)
         else {
             return false
@@ -2505,7 +2583,11 @@ public final class SessionModel {
 
         do {
             guard let result = try await dispatchScanStart(
-                frames: authorization.frames
+                frames: authorization.frames,
+                passToken: authorization.request.passToken,
+                onFrameFailure: authorization.request.onFrameFailure,
+                allowedMeterRefusalSlots: authorization.request.allowedMeterRefusalSlots,
+                retryOf: authorization.request
             ) else {
                 return false
             }
@@ -2513,6 +2595,7 @@ public final class SessionModel {
             beginJob(
                 id: result.jobId,
                 frames: authorization.frames,
+                request: result.request,
                 isAttendedRetry: true
             )
             return true
@@ -2627,7 +2710,7 @@ public final class SessionModel {
             // flight; returning here would orphan a physically running job
             // and hide its stop controls.
             clearPendingManualReviewScan(requestId: marker.requestId)
-            beginJob(id: result.jobId, frames: authorization.frames)
+            beginJob(id: result.jobId, frames: authorization.frames, request: result.request)
             return true
         } catch {
             guard manualReviewApprovalIsCurrent(marker) else {
@@ -2766,7 +2849,7 @@ public final class SessionModel {
             ) else {
                 return false
             }
-            beginJob(id: result.jobId, frames: frames)
+            beginJob(id: result.jobId, frames: frames, request: result.request)
             return true
         } catch {
             recordOperationFailure(error, operation: "scan.start")
@@ -2834,12 +2917,19 @@ public final class SessionModel {
     ) -> Bool {
         guard attendedScanRecoveryAuthorization?.id == authorization.id,
               authorization.connectionEpoch == connectionEpoch,
+              authorization.request.recipe == captureRecipe,
+              authorization.request.processing == processingRecipe,
+              authorization.request.output == outputRecipe,
               diagnosticUIConnected,
               jobId == nil,
               latestCompletedPreviewOperationId
                 == authorization.previewOperationId,
               !authorization.frames.isEmpty,
-              Set(authorization.frames).count == authorization.frames.count
+              Set(authorization.frames).count == authorization.frames.count,
+              authorization.previews.count == authorization.frames.count,
+              authorization.frames.allSatisfy({
+                  authorization.previews[$0] == thumbnails[$0]
+              })
         else {
             return false
         }
@@ -2852,11 +2942,18 @@ public final class SessionModel {
         let authorization = marker.authorization
         guard pendingAttendedScanApproval?.id == marker.id,
               authorization.connectionEpoch == connectionEpoch,
+              authorization.request.recipe == captureRecipe,
+              authorization.request.processing == processingRecipe,
+              authorization.request.output == outputRecipe,
               diagnosticUIConnected,
               latestCompletedPreviewOperationId
                 == authorization.previewOperationId,
               !authorization.frames.isEmpty,
-              Set(authorization.frames).count == authorization.frames.count
+              Set(authorization.frames).count == authorization.frames.count,
+              authorization.previews.count == authorization.frames.count,
+              authorization.frames.allSatisfy({
+                  authorization.previews[$0] == thumbnails[$0]
+              })
         else {
             return false
         }
@@ -3213,6 +3310,12 @@ public final class SessionModel {
         // must never silently replace an explicit TIFF-only (or other)
         // selection the user already made in this session.
         let draftOutput = outputRecipe
+        // Snapshot editable strings before role suffixes are applied. A
+        // later switch back to separate folders must remove those suffixes.
+        let draftNames = project == nil ? (
+            archive: archiveFilenameTemplate, raw: rawExportFilenameTemplate,
+            positive: positiveFilenameTemplate, preview: previewFilenameTemplate
+        ) : nil
         let draftOutputOrganization = (
             separateFolders: saveEachOutputInOwnFolder,
             masterFolder: masterFolderName,
@@ -3257,9 +3360,8 @@ public final class SessionModel {
             projectDirectory = result.directory
             // Keep the engine-created, project-rooted destinations
             // authoritative, then restore the pre-Save output choices
-            // captured above. Only the per-user naming default is seeded
-            // separately; opening a project still uses its saved recipe
-            // unchanged.
+            // captured above. The first save keeps the pre-project draft.
+            // A different project must never inherit those external paths.
             applyRecipes(result.project.recipes)
             if draftOutput.archive.enabled
                 || draftOutput.rawExport.enabled
@@ -3284,13 +3386,20 @@ public final class SessionModel {
                 positiveTiffFolderName = draftOutputOrganization.positiveFolder
                 positiveJPEGFolderName = draftOutputOrganization.jpegFolder
             }
-            let template = preferences.string(forKey: Self.filenameTemplateDefaultKey)
-                .flatMap { $0.isEmpty ? nil : $0 }
-                ?? FilenameTemplate.defaultTemplate
-            archiveFilenameTemplate = template
-            rawExportFilenameTemplate = template
-            positiveFilenameTemplate = template
-            previewFilenameTemplate = template
+            if let draftNames {
+                archiveFilenameTemplate = draftNames.archive
+                rawExportFilenameTemplate = draftNames.raw
+                positiveFilenameTemplate = draftNames.positive
+                previewFilenameTemplate = draftNames.preview
+                applyRenderer(draftOutput.c41Render)
+            } else {
+                let template = preferences.string(forKey: Self.filenameTemplateDefaultKey)
+                    .flatMap { $0.isEmpty ? nil : $0 } ?? FilenameTemplate.defaultTemplate
+                archiveFilenameTemplate = template
+                rawExportFilenameTemplate = template
+                positiveFilenameTemplate = template
+                previewFilenameTemplate = template
+            }
             if prefillBlankRollMetadataFromRecentGear() {
                 await setRollMetadata(rollMetadataDraft)
             }
@@ -3884,14 +3993,7 @@ public final class SessionModel {
         positiveEnabled = recipes.positive.enabled
         positiveFileFormat = recipes.positive.fileFormat
         positiveColorProfile = recipes.positive.colorProfile
-        c41RenderTarget = recipes.c41Render.target
-        flexColorImageSettingPath = recipes.c41Render.flexcolor.imageSettingPath ?? ""
-        flexColorLutTablePath = recipes.c41Render.flexcolor.lutTablePath ?? ""
-        flexColorInputIccPath = recipes.c41Render.flexcolor.inputIccPath ?? ""
-        coolColorsCheckoutPath = recipes.c41Render.coolColors.checkoutPath ?? ""
-        coolColorsBuilderRedPath = recipes.c41Render.coolColors.builderRedPath ?? ""
-        coolColorsBuilderGreenPath = recipes.c41Render.coolColors.builderGreenPath ?? ""
-        coolColorsBuilderBluePath = recipes.c41Render.coolColors.builderBluePath ?? ""
+        applyRenderer(recipes.c41Render)
         positiveFilenameTemplate = recipes.positive.filenameTemplate
         positiveDestination = recipes.positive.destination
         previewEnabled = recipes.preview.enabled
@@ -3900,6 +4002,17 @@ public final class SessionModel {
         previewFilenameTemplate = recipes.preview.filenameTemplate
         previewDestination = recipes.preview.destination
         autoCropEnabled = recipes.autoCrop
+    }
+
+    private func applyRenderer(_ renderer: C41RenderRecipe) {
+        c41RenderTarget = renderer.target
+        flexColorImageSettingPath = renderer.flexcolor.imageSettingPath ?? ""
+        flexColorLutTablePath = renderer.flexcolor.lutTablePath ?? ""
+        flexColorInputIccPath = renderer.flexcolor.inputIccPath ?? ""
+        coolColorsCheckoutPath = renderer.coolColors.checkoutPath ?? ""
+        coolColorsBuilderRedPath = renderer.coolColors.builderRedPath ?? ""
+        coolColorsBuilderGreenPath = renderer.coolColors.builderGreenPath ?? ""
+        coolColorsBuilderBluePath = renderer.coolColors.builderBluePath ?? ""
     }
 
     private func canonicalizeFilmProcessDisplayState() {
@@ -5383,6 +5496,7 @@ public final class SessionModel {
     func beginJob(
         id: String,
         frames: [Int] = [],
+        request: ScanStartParams? = nil,
         isAttendedRetry: Bool = false
     ) {
         pendingFramesRequestID = nil
@@ -5398,11 +5512,17 @@ public final class SessionModel {
         diagnosticEvidenceAvailability = nil
         diagnosticEvidenceByKey.removeAll(keepingCapacity: true)
         jobId = id
+        admissionSequence &+= 1
+        lastAdmittedJobId = id
         if let previewOperationId = latestCompletedPreviewOperationId,
            !frames.isEmpty {
             activeScanAuthorization = ActiveScanAuthorization(
                 jobId: id,
-                frames: frames,
+                previews: thumbnails.filter { frames.contains($0.key) },
+                request: request ?? ScanStartParams(
+                    frames: frames, recipe: captureRecipe,
+                    processing: processingRecipe, output: outputRecipe
+                ),
                 previewOperationId: previewOperationId,
                 connectionEpoch: connectionEpoch,
                 isAttendedRetry: isAttendedRetry
@@ -5476,8 +5596,9 @@ public final class SessionModel {
         frames: [Int],
         passToken: String? = nil,
         onFrameFailure: ScanFrameFailurePolicy = .stop,
-        allowedMeterRefusalSlots: [Int] = []
-    ) async throws -> ScanStartResult? {
+        allowedMeterRefusalSlots: [Int] = [],
+        retryOf: ScanStartParams? = nil
+    ) async throws -> (jobId: String, request: ScanStartParams)? {
         guard pendingScanStart == nil else {
             recordDiagnostic(
                 event: "scan.start.ignored",
@@ -5527,6 +5648,13 @@ public final class SessionModel {
             processing: processingRecipe,
             output: outputRecipe
         )
+        // Settings can change while frame geometry is being saved. A retry
+        // authorizes exactly the original capture, processing and outputs.
+        if let retryOf, params != retryOf {
+            bufferedJobEvents.removeAll()
+            lastErrorMessage = "Scan settings changed. Review a fresh preview before scanning again."
+            return nil
+        }
         let result: ScanStartResult
         do {
             result = try await engineClient.request("scan.start", params: params)
@@ -5551,7 +5679,7 @@ public final class SessionModel {
             )
             return nil
         }
-        return result
+        return (result.jobId, params)
     }
 
     private func scanStartResponseBelongsToCurrentSession(
@@ -5871,7 +5999,10 @@ public final class SessionModel {
                     == completedAuthorization.previewOperationId,
                failedExactlyMatchesRequest,
                payload.summary.skipped.isEmpty,
+               payload.summary.notAttempted.isEmpty,
                !payload.summary.stopped,
+               receipts.isEmpty,
+               Set(frameErrors.keys) == Set(completedAuthorization.frames),
                failedErrors.count == completedAuthorization.frames.count,
                !completedAuthorization.isAttendedRetry,
                failedErrors.allSatisfy({
@@ -5880,8 +6011,9 @@ public final class SessionModel {
                 attendedScanRecoveryAuthorization =
                     AttendedScanRecoveryAuthorization(
                         id: UUID(),
+                        previews: completedAuthorization.previews,
                         sourceJobId: payload.jobId,
-                        frames: completedAuthorization.frames,
+                        request: completedAuthorization.request,
                         previewOperationId:
                             completedAuthorization.previewOperationId,
                         connectionEpoch:
@@ -5931,6 +6063,9 @@ public final class SessionModel {
                 frameErrorMessages: frameErrorMessages,
                 notAttemptedFrames: payload.summary.notAttempted,
                 skippedFrames: payload.summary.skipped,
+                completedFrames: payload.summary.completed,
+                failedFrames: payload.summary.failed,
+                receiptedFrames: receipts.filter { $0.jobId == currentJobId }.map(\.frameIndex),
                 finishedAt: ISO8601DateFormatter().string(from: Date())
             ))
             if terminalJobHistory.count > Self.maximumTerminalJobHistory {
@@ -6482,7 +6617,9 @@ enum SessionEventPolicy {
         if current == next { return true }
         switch current {
         case .queued:
-            return next == .scanning || next == .stopped
+            // The engine can reject an admitted job before its first
+            // scanning event. A later summary must preserve that failure.
+            return next == .scanning || next == .stopped || next == .failed
         case .scanning:
             return next.isTerminal || next == .stoppingAfterCurrentFrame || next == .stoppingImmediately
         case .stoppingAfterCurrentFrame, .stoppingImmediately:

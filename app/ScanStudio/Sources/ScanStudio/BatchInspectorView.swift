@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 struct BatchInspectorView: View {
     @Environment(SessionModel.self) private var sessionModel
     @State private var missingSavedOutput: String?
+    @State private var rejectedFolder: String?
     @State private var masterSettingsExpanded = false
     @State private var rawSettingsExpanded = false
     @State private var positiveTiffSettingsExpanded = false
@@ -529,20 +530,18 @@ struct BatchInspectorView: View {
             .fixedSize(horizontal: false, vertical: true)
             .padding(.bottom, 6)
 
-            HStack(alignment: .top, spacing: 8) {
-                Text(outputLocationSummary)
-                    .font(.system(size: 11))
-                    .foregroundStyle(Color.scanStudioSecondaryText)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                if OutputLocationPresentation.showsChangeAction(
-                    hasOpenProject: sessionModel.project != nil
-                ) {
-                    Button("Change…", action: chooseSaveLocation)
-                        .controlSize(.small)
-                        .help("Optionally change where this roll's enabled outputs are saved")
+            RollFolderRow(
+                hasRoll: sessionModel.project != nil,
+                location: sessionModel.saveLocation,
+                warning: rejectedFolder ?? sessionModel.outputFolderGuidance,
+                choose: chooseSaveLocation,
+                restore: {
+                    sessionModel.saveLocation = ""
+                    rejectedFolder = nil
                 }
-            }
+            )
+            .onChange(of: sessionModel.projectDirectory) { rejectedFolder = nil }
+            .onChange(of: sessionModel.outputRecipe) { rejectedFolder = nil }
             InspectorToggleRow(label: "Save each output in its own folder", isOn: saveEachOutputInOwnFolderBinding)
             Text("Keep at least one output.")
                 .font(.system(size: 10))
@@ -1213,13 +1212,6 @@ struct BatchInspectorView: View {
         Binding(get: { sessionModel.saveEachOutputInOwnFolder }, set: { sessionModel.saveEachOutputInOwnFolder = $0 })
     }
 
-    private var outputLocationSummary: String {
-        OutputLocationPresentation.summary(
-            hasOpenProject: sessionModel.project != nil,
-            customLocation: sessionModel.saveLocation
-        )
-    }
-
     private var fullCapturePackageBinding: Binding<Bool> {
         Binding(
             get: { sessionModel.masterTIFFEnabled && sessionModel.fullCapturePackageEnabled },
@@ -1305,15 +1297,20 @@ struct BatchInspectorView: View {
     }
 
     private func chooseSaveLocation() {
+        guard let root = sessionModel.projectDirectory else { return }
+        rejectedFolder = nil
         let panel = NSOpenPanel()
+        panel.directoryURL = URL(fileURLWithPath: root, isDirectory: true)
+        panel.resolvesAliases = true
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.canCreateDirectories = true
         panel.allowsMultipleSelection = false
         panel.prompt = "Use This Location"
-        panel.message = "Optional: choose a custom location for this roll's enabled outputs."
-        if panel.runModal() == .OK, let url = panel.url {
-            sessionModel.saveLocation = url.path
+        panel.message = sessionModel.outputFolderPrompt
+        if panel.runModal() == .OK, let url = panel.url,
+           let reason = sessionModel.chooseOutputFolder(url, forRoll: root) {
+            rejectedFolder = reason + " Your previous settings are unchanged."
         }
     }
 

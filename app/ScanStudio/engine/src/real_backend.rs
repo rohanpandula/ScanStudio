@@ -5493,6 +5493,7 @@ pub(crate) const BRIDGE_ERROR_CODES: &[&str] = &[
     "ADAPTER_UNSUPPORTED",
     "FINGERPRINT_REFUSED",
     "MANUAL_REVIEW_REQUIRED",
+    "ATTENDED_BINDING_REQUIRED",
     "REFEED_REQUIRED",
     "FILM_FEED_INTERRUPTED",
     "ROLL_MISMATCH",
@@ -5530,6 +5531,7 @@ pub(crate) fn map_bridge_error_code_str(code: &str) -> ErrorCode {
         "DEVICE_BUSY" => ErrorCode::ScannerBusy,
         "HARDWARE_LANE_BUSY" => ErrorCode::ScannerBusy,
         "MANUAL_REVIEW_REQUIRED" => ErrorCode::ManualReviewRequired,
+        "ATTENDED_BINDING_REQUIRED" => ErrorCode::AttendedBindingRequired,
         "FILM_FEED_INTERRUPTED" => ErrorCode::FilmFeedInterrupted,
         "HW_MOTION_NOT_ARMED" => ErrorCode::HwMotionNotArmed,
         "UNKNOWN_JOB" => ErrorCode::UnknownJob,
@@ -8899,12 +8901,26 @@ fn run_real_scan_job_inner(
                                 terminal_skipped, observed_skipped
                             ));
                         }
-                        let (completed_after_derivatives, failed_after_derivatives) =
+                        let (mut completed_after_derivatives, mut failed_after_derivatives) =
                             reconcile_derivative_failures(
                                 scan_completed.summary.completed,
                                 scan_completed.summary.failed,
                                 &derivative_failed,
                             );
+                        // The bridge can report a failure only in the closing
+                        // summary, or forget one already observed. Never count
+                        // an unsaved slot as completed from this summary alone.
+                        for &slot in &failed {
+                            if !failed_after_derivatives.contains(&slot) {
+                                failed_after_derivatives.push(slot);
+                            }
+                        }
+                        let missing_receipt = completed_after_derivatives
+                            .iter()
+                            .any(|slot| !completed.contains(slot));
+                        completed_after_derivatives.retain(|slot| {
+                            completed.contains(slot) && !failed_after_derivatives.contains(slot)
+                        });
                         // Terminal-only finalization: all successful frame
                         // receipts are already persisted above, so a package
                         // failure never makes a real capture retryable.
@@ -8940,33 +8956,34 @@ fn run_real_scan_job_inner(
                         } else {
                             package_finalization.summary
                         };
-                        let not_attempted_after_terminal = if skip_summary_mismatch
+                        // A stop can race the final saved frame. Only durable
+                        // frame events consume a slot in remaining. An explicit
+                        // failure in the terminal summary also resolves a slot.
+                        let not_attempted_after_terminal: Vec<_> = remaining
+                            .iter()
+                            .copied()
+                            .filter(|slot| !failed_after_derivatives.contains(slot))
+                            .collect();
+                        let stopped = scan_completed.summary.stopped;
+                        let terminal_state = if skip_summary_mismatch
                             || skip_event_invalid
+                            || skip_persistence_failed
+                            || missing_receipt
+                            || (stopped && !failed_after_derivatives.is_empty())
+                            || (!stopped && !not_attempted_after_terminal.is_empty())
                         {
-                            remaining
-                                .iter()
-                                .copied()
-                                .filter(|slot| {
-                                    !completed_after_derivatives.contains(slot)
-                                        && !failed_after_derivatives.contains(slot)
-                                })
-                                .collect()
+                            JobState::Failed
+                        } else if stopped && !not_attempted_after_terminal.is_empty() {
+                            JobState::Stopped
                         } else {
-                            vec![]
+                            JobState::Completed
                         };
                         emit(
                             &event_tx,
                             "scan.jobState",
                             JobStatePayload {
                                 job_id: job_id.clone(),
-                                state: if skip_summary_mismatch
-                                    || skip_event_invalid
-                                    || skip_persistence_failed
-                                {
-                                    JobState::Failed
-                                } else {
-                                    JobState::Completed
-                                },
+                                state: terminal_state.clone(),
                             },
                         );
                         emit(
@@ -8979,7 +8996,7 @@ fn run_real_scan_job_inner(
                                     failed: failed_after_derivatives,
                                     skipped: observed_skipped,
                                     not_attempted: not_attempted_after_terminal,
-                                    stopped: scan_completed.summary.stopped,
+                                    stopped: matches!(terminal_state, JobState::Stopped),
                                     duty_cycle: compute_duty_cycle_report(&idle_samples),
                                     evidence_package_status: Some(evidence_package_status),
                                 },
@@ -10288,6 +10305,7 @@ mod tests {
         for code in [
             "REFEED_REQUIRED",
             "MANUAL_REVIEW_REQUIRED",
+            "ATTENDED_BINDING_REQUIRED",
             "FEEDER_PARKED",
             "TRANSPORT_SMEAR_DETECTED",
             "FINGERPRINT_REFUSED",

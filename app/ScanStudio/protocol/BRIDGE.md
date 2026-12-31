@@ -20,7 +20,7 @@ app/engine and engine/bridge protocols do not share a wire connection.
 
 ## Error codes
 
-`UNKNOWN_METHOD`, `INVALID_PARAMS`, `NOT_CONNECTED`, `ALREADY_CONNECTED`, `DEVICE_NOT_FOUND`, `DEVICE_BUSY`, `NO_PREVIEW`, `UNKNOWN_JOB`, `HW_MOTION_NOT_ARMED`, `HARDWARE_LANE_BUSY`, `EJECT_FAILED`, `FEEDER_PARKED`, `ADAPTER_UNSUPPORTED`, `FINGERPRINT_REFUSED`, `MANUAL_REVIEW_REQUIRED`, `REFEED_REQUIRED`, `FILM_FEED_INTERRUPTED`, `ROLL_MISMATCH`, `TRANSPORT_SMEAR_DETECTED`, `GEOMETRY_VALIDATION_ERROR`, `SPLIT_ALIGNMENT_ERROR`, `BATCH_INTEGRITY_ERROR`, `METER_UNUSABLE`, `METER_CONTROLLER_REFUSED`, `NOT_IMPLEMENTED`, `INTERNAL`.
+`UNKNOWN_METHOD`, `INVALID_PARAMS`, `NOT_CONNECTED`, `ALREADY_CONNECTED`, `DEVICE_NOT_FOUND`, `DEVICE_BUSY`, `NO_PREVIEW`, `UNKNOWN_JOB`, `HW_MOTION_NOT_ARMED`, `HARDWARE_LANE_BUSY`, `EJECT_FAILED`, `FEEDER_PARKED`, `ADAPTER_UNSUPPORTED`, `FINGERPRINT_REFUSED`, `MANUAL_REVIEW_REQUIRED`, `ATTENDED_BINDING_REQUIRED`, `REFEED_REQUIRED`, `FILM_FEED_INTERRUPTED`, `ROLL_MISMATCH`, `TRANSPORT_SMEAR_DETECTED`, `GEOMETRY_VALIDATION_ERROR`, `SPLIT_ALIGNMENT_ERROR`, `BATCH_INTEGRITY_ERROR`, `METER_UNUSABLE`, `METER_CONTROLLER_REFUSED`, `NOT_IMPLEMENTED`, `INTERNAL`.
 
 `recoverable` is `true` only for `HARDWARE_LANE_BUSY`: retrying the identical request once the lane frees can succeed with no other action. Every other code needs a *different* action first — re-arm the latch, call `roll.approve`, physically refeed the strip, power-cycle the transport — so every other code is `recoverable: false`.
 
@@ -35,6 +35,7 @@ app/engine and engine/bridge protocols do not share a wire connection.
 | `AdapterUnsupported` | `ADAPTER_UNSUPPORTED` |
 | `FingerprintRefused` | `FINGERPRINT_REFUSED` |
 | `ManualReviewRequired` | `MANUAL_REVIEW_REQUIRED` |
+| `Roll.AttendedBindingRequired` for the entire original batch before reservation | `ATTENDED_BINDING_REQUIRED` |
 | `RefeedRequired` | `REFEED_REQUIRED` |
 | `RollMismatch` carrying synchronized SCSI `02/3A/00` during a batch | `FILM_FEED_INTERRUPTED` — the scanner stopped detecting film while positioning the next frame; completed frames remain valid, but a physical refeed and fresh preview are required before resuming |
 | `RollMismatch` (base class, after the `02/3A/00` classification and every mapped subclass) | `ROLL_MISMATCH` — unclassified synchronized refusals, e.g. a stale unit attention breaking a ready group, or completed preview evidence from a different USB topology (added 2026-07-25 after a live case reached the app as `INTERNAL`) |
@@ -102,6 +103,8 @@ Records manual-review approval for one slot. Not motion-capable — no transport
 - The mock transport refuses `attended` with `INVALID_PARAMS`: it has no lattice-confidence detector, so it has no roll for an attended acceptance to rescue.
 
 A coolscanpy build predating attended binding has no such parameter. The bridge passes the keyword only when the operator opted in, so ordinary approvals keep working against an older driver; an attended approval against one is refused with `INVALID_PARAMS` naming the missing capability, rather than surfacing as an unmapped `INTERNAL`.
+
+Only an eager `Roll.AttendedBindingRequired` naming the complete original slot tuple yields `ATTENDED_BINDING_REQUIRED` on every `scan.frameFailed`. The worker still emits one terminal summary. This classification describes a refusal before capture. It cannot authorize automatic motion. Older drivers, split batches, per-frame review, and stale approvals never acquire this classification from a message string.
 
 Each acceptance is recorded in the capture journal under `live_frame_selection.attended_roll_binding`, so an evidence audit can tell which mode bound a frame.
 

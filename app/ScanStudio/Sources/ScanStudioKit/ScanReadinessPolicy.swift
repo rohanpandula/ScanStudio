@@ -63,12 +63,15 @@ public enum ScanReadinessPolicy {
         case projectRequired
         case projectMediaMismatch
         case fineScanUnsupported
+        case outputRequired
+        case masterRequired
         case targetRequired
         case targetPreviewsUnavailable
         case previewsInProgress
         case alignmentInProgress
         case scanInProgress
         case transportBusy
+        case outputFolderRequired(String)
 
         public var isReady: Bool { self == .ready }
 
@@ -83,17 +86,32 @@ public enum ScanReadinessPolicy {
             case .projectRequired: "Save the roll before scanning."
             case .projectMediaMismatch: "This saved project does not match the previewed holder or frame count. Create or open a matching project."
             case .fineScanUnsupported: "Live B&W fine scanning is unsupported by the current scanner bridge. Preview remains available."
+            case .outputRequired: "Keep at least one master TIFF, raw negative, positive TIFF or JPEG."
+            case .masterRequired: "Keep the master TIFF or turn off the full capture package."
             case .targetRequired: "Select a frame to scan."
             case .targetPreviewsUnavailable: "Preview every selected frame before scanning."
             case .previewsInProgress: "Wait for previews to finish."
             case .alignmentInProgress: "Wait for the frame alignment to finish."
             case .scanInProgress: "A scan is already in progress."
+            case .outputFolderRequired(let reason): reason
             case .transportBusy: "Wait for the scanner to become idle."
             }
         }
     }
 
-    public static func evaluate(_ input: Input) -> Decision {
+    /// Mirrors the engine's validate_output_retention before asking for motion.
+    static func retentionDecision(for output: OutputRecipe) -> Decision {
+        guard output.archive.enabled || output.rawExport.enabled
+                || output.positive.enabled || output.preview.enabled else {
+            return .outputRequired
+        }
+        guard !output.archive.fullCapturePackage || output.archive.enabled else {
+            return .masterRequired
+        }
+        return .ready
+    }
+
+    public static func evaluate(_ input: Input, outputs: OutputRecipe? = nil) -> Decision {
         guard input.isConnected else { return .scannerDisconnected }
         guard input.hardwareMotionReadiness.allowsMotion else {
             return .hardwareMotionNotReady
@@ -110,7 +128,7 @@ public enum ScanReadinessPolicy {
         }
         guard !input.hasActiveJob else { return .scanInProgress }
         guard input.transportIsIdle else { return .transportBusy }
-        return .ready
+        return outputs.map { retentionDecision(for: $0) } ?? .ready
     }
 
     /// A target set must be nonempty and every requested frame must still be

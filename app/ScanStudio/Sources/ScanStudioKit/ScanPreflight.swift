@@ -53,6 +53,9 @@ public struct ScanPreflightReport: Codable, Equatable, Sendable {
         check("SCAN_NOT_READY", readiness.isReady, readiness.reason ?? "Scan readiness passed.")
         check("CONTROLLER_BUSY", status.mutatingOperationInFlight == nil, "Wait for the admitted operation to finish.")
 
+        let retention = ScanReadinessPolicy.retentionDecision(for: outputs)
+        check("OUTPUT_RETENTION", retention.isReady, retention.reason ?? "Output retention is valid.")
+
         let metadataDestinations = [
             ("archive", outputs.archive.enabled, outputs.archive.destination),
             ("positive", outputs.positive.enabled, outputs.positive.destination),

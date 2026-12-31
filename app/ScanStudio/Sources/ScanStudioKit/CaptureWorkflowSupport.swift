@@ -305,6 +305,9 @@ public struct ScanRecipeValues: Equatable, Sendable {
     public var digitalIce: Bool
     public var digitalIceMode: DigitalIceMode
     public var softwareDustRemovalBw: Bool
+    public var masterTiff: Bool
+    public var fullCapturePackage: Bool
+    public var rawExport: Bool
     public var positiveTiff: Bool
     public var positiveJPEG: Bool
     public var positiveFileFormat: OutputFileFormat
@@ -322,6 +325,9 @@ public struct ScanRecipeValues: Equatable, Sendable {
         digitalIce: Bool,
         digitalIceMode: DigitalIceMode = .legacy,
         softwareDustRemovalBw: Bool = false,
+        masterTiff: Bool = true,
+        fullCapturePackage: Bool = true,
+        rawExport: Bool = false,
         positiveTiff: Bool,
         positiveJPEG: Bool,
         positiveFileFormat: OutputFileFormat = .tiff,
@@ -338,6 +344,9 @@ public struct ScanRecipeValues: Equatable, Sendable {
         self.digitalIce = digitalIce
         self.digitalIceMode = digitalIceMode
         self.softwareDustRemovalBw = softwareDustRemovalBw
+        self.masterTiff = masterTiff
+        self.fullCapturePackage = fullCapturePackage
+        self.rawExport = rawExport
         self.positiveTiff = positiveTiff
         self.positiveJPEG = positiveJPEG
         self.positiveFileFormat = positiveFileFormat
@@ -368,6 +377,11 @@ public enum ScanRecipePolicy {
             digitalIce: !traditionalBlackAndWhite && !fast,
             digitalIceMode: .legacy,
             softwareDustRemovalBw: false,
+            // Fast review changes resolution and derivatives, keeping the
+            // fresh session's master and capture package defaults.
+            masterTiff: true,
+            fullCapturePackage: true,
+            rawExport: false,
             positiveTiff: preset == .masterTiffJpeg || preset == .masterTiff,
             positiveJPEG: preset == .masterTiffJpeg || preset == .fastReview,
             positiveFileFormat: .tiff,

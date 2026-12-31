@@ -428,6 +428,58 @@ public final class UpdateInstaller {
 
 private extension URL {
     var isExistingDirectory: Bool {
-        (try? resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true
+        // URL resource values may still describe a previously blocked path
+        // after the user repairs it. Query the current filesystem each time.
+        var directory: ObjCBool = false
+        return FileManager.default.fileExists(atPath: path, isDirectory: &directory) && directory.boolValue
+    }
+}
+
+/// Launch and feed checks need no filesystem writes. Installation alone
+/// prepares storage. Preserve the same installer and its last good snapshot.
+public final class UpdateInstallerProvider {
+    private let appDirectory: URL
+    private let rollbackDirectory: URL
+    private let publisherTrust: UpdatePublisherTrust?
+    public private(set) var prepared: UpdateInstaller?
+
+    public init(appDirectory: URL, rollbackDirectory: URL, publisherTrust: UpdatePublisherTrust? = nil) {
+        self.appDirectory = appDirectory
+        self.rollbackDirectory = rollbackDirectory
+        self.publisherTrust = publisherTrust
+    }
+
+    /// Inspect only. The actual install repeats the checks after directory creation.
+    public var rollbackBlocked: Bool {
+        let fm = FileManager.default
+        var location = rollbackDirectory
+        while !fm.fileExists(atPath: location.path) {
+            let parent = location.deletingLastPathComponent()
+            guard parent != location else { return true }
+            location = parent
+        }
+        return !location.isExistingDirectory || !fm.isWritableFile(atPath: location.path)
+    }
+
+    public func prepare() throws -> UpdateInstaller {
+        let fm = FileManager.default
+        do {
+            try fm.createDirectory(at: rollbackDirectory, withIntermediateDirectories: true)
+        } catch {
+            throw UpdateInstallError.cannotSnapshot
+        }
+        guard rollbackDirectory.isExistingDirectory,
+              fm.isWritableFile(atPath: rollbackDirectory.path) else {
+            throw UpdateInstallError.cannotSnapshot
+        }
+        guard appDirectory.isExistingDirectory else { throw UpdateInstallError.badArguments }
+        if let prepared { return prepared }
+        let installer = try UpdateInstaller(
+            appDirectory: appDirectory,
+            rollbackDirectory: rollbackDirectory,
+            publisherTrust: publisherTrust
+        )
+        prepared = installer
+        return installer
     }
 }

@@ -139,6 +139,43 @@ struct CaptureWorkflowSupportTests {
         #expect(sidecar == rgbi)
     }
 
+    @Test("named recipes own retention and Custom leaves all output choices untouched")
+    @MainActor
+    func recipeRetention() async throws {
+        let client = try EngineClient(engineURL: URL(fileURLWithPath: "/bin/cat"))
+        let model = SessionModel(engineClient: client)
+        for preset in ScanRecipePreset.allCases where preset != .custom {
+            for rawOnly in [false, true] {
+                model.masterTIFFEnabled = false
+                model.fullCapturePackageEnabled = false
+                model.rawExportEnabled = rawOnly
+                model.positiveEnabled = !rawOnly
+                model.previewEnabled = false
+                let before = model.outputRecipe
+                model.applyScanRecipePreset(.custom)
+                #expect(model.outputRecipe == before)
+                model.applyScanRecipePreset(preset)
+                #expect(model.scanRecipePreset == preset)
+                let wire = try JSONEncoder().encode(model.outputRecipe)
+                let sent = try JSONDecoder().decode(OutputRecipe.self, from: wire)
+                #expect(sent.archive.enabled)
+                #expect(sent.archive.fullCapturePackage)
+                #expect(!sent.rawExport.enabled)
+                #expect(sent.positive.enabled == (preset == .masterTiff || preset == .masterTiffJpeg))
+                #expect(sent.preview.enabled == (preset == .masterTiffJpeg || preset == .fastReview))
+                model.rawExportEnabled.toggle()
+                #expect(model.scanRecipePreset == .custom)
+                model.applyScanRecipePreset(preset)
+                model.fullCapturePackageEnabled.toggle()
+                #expect(model.scanRecipePreset == .custom)
+                model.applyScanRecipePreset(preset)
+                model.masterTIFFEnabled = false
+                #expect(model.scanRecipePreset == .custom)
+            }
+        }
+        await client.terminate()
+    }
+
     @Test("recipe presets respect real-device multisample limits and expose manual changes as custom")
     func recipePolicy() {
         let masterOnly = try! #require(ScanRecipePolicy.values(for: .masterOnly, filmProcess: .c41ColorNegative, supportedMultisamplePasses: [4]))

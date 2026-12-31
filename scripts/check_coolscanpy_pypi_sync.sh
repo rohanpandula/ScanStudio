@@ -43,7 +43,8 @@ KNOWN_VENDORED_DIVERGENCE=(
   # packaged-app libusb resolution (app bundles its own signed binary)
   "protocol/ls5000_single_pass/usb_backend.py|afb5b3cbb57404b758f4f8d8795f4307c07c8f6d01bbeccb3ced38026787fd62|666a476ce706a4a854aac50116575e7143f5a1a7c1b1085125347696d89348d1"
   # capture-timing receipt fields (started_at/duration); re-pinned for 0.7.11
-  "_roll.py|884c8e3702081d72234e98a483413eb334bb34c8e906fc271548594f95a3ffc4|d9a83c6e2d01815844cbecb302a3bb0092de8c71e8394d69c1801e6011ef39fd"
+  # The facade distinguishes a whole-batch attended refusal before reservation.
+  "_roll.py|e089ce974d90cbddd285e0b4cc536f78ab113624bd7c7c031a3d9f256d465e73|d9a83c6e2d01815844cbecb302a3bb0092de8c71e8394d69c1801e6011ef39fd"
   "capture/single_pass_workflow.py|acf15f49722e6cdaba733b7f69f1193532b83fd85880d6f31efcdb6a109ed4ef|fe62a5f40fb82e5f4b6a1a2584f33390d0cd90b9c528f7feb9d91d1d0a92765f"
   "types.py|487603c8de4a43d8f28ac6ec358c442b66e6c6a80e554308b301f46d33ce6c7d|812efed1f289e6b086269fa50a2fdf49228570eab8f3f06d0d66db2d3489747d"
 )

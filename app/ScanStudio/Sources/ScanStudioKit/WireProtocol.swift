@@ -1222,7 +1222,7 @@ public enum ScanFrameFailurePolicy: String, Codable, Equatable, Sendable {
     case skip
 }
 
-public struct ScanStartParams: Codable, Sendable {
+public struct ScanStartParams: Codable, Equatable, Sendable {
     public let frames: [Int]
     public let onFrameFailure: ScanFrameFailurePolicy
     public let allowedMeterRefusalSlots: [Int]

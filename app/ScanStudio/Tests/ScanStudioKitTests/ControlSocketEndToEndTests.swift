@@ -1199,18 +1199,16 @@ struct ControlSocketEndToEndTests {
                 "expected at least one \"frame N/M pass P/Q eta ...\" line on stderr, got: \(runResult.stderr)"
             )
 
-            // -- Surface 7: a completed job still reports a numeric
-            // etaSeconds. Plain `status`, not `status --job <id>`: the
-            // documented CR-01 behavior (SessionModel.applyCompleted
-            // clears jobId in the same update that reaches the terminal
-            // jobState) means runBody["jobId"] is already nil by the time
-            // this receipt was built -- confirmed empirically running this
-            // very test -- so `--job <id>`'s own `jobResult.jobId == job`
-            // comparison has no id left to match. `progress` (unlike
-            // jobId) is never reset on completion, so it still carries the
-            // job's own last measured value; plain `status` reads it from
-            // the identical source `job.get` would. --
-            #expect(runBody["jobId"] == nil, "documenting the known CR-01 jobId-clears-on-completion behavior this assertion works around")
+            // The receipt identifies the archived job. Its aggregate has
+            // no live progress, so read the last measured ETA from status.
+            let completedID = try #require(runBody["jobId"] as? String)
+            #expect(!completedID.isEmpty)
+            let archived = try await stepC(["status", "--job", completedID])
+            #expect(archived.exitCode == 0, Comment(rawValue: archived.context))
+            let archivedBody = try resultObject(archived)
+            #expect(archivedBody["jobId"] as? String == completedID)
+            #expect(archivedBody["jobState"] as? String == "completed")
+            #expect(archivedBody["finishedAt"] is String)
             let plainStatusResult = try await stepC(["status"])
             #expect(plainStatusResult.exitCode == 0, Comment(rawValue: plainStatusResult.context))
             let plainStatusBody = try resultObject(plainStatusResult)
@@ -1302,19 +1300,11 @@ struct ControlSocketEndToEndTests {
             #expect(saveResult.exitCode == 65, Comment(rawValue: saveResult.context))
             let saveBody = try resultObject(saveResult)
             #expect(saveBody["jobState"] as? String == "failed", Comment(rawValue: saveResult.context))
-            // Documented CR-01 behavior (see d18AutomationSurfaces's own
-            // comment): SessionModel.applyCompleted clears jobId in the
-            // same update that reaches the terminal jobState, so this
-            // bare (no explicit jobId) snapshot's own top-level jobId is
-            // already absent by the time it was captured -- `progress`,
-            // unlike jobId, is never reset on completion, so the id
-            // survives there. The detailed D-19 checks (notAttemptedFrames,
-            // finishedAt) belong on the explicit `status --job <id>` call
-            // below, not this bare snapshot -- an absent/null jobId keeps
-            // job.get's historical "currently tracked job" shape
-            // byte-for-byte (D-19's own documented contract).
-            let saveProgress = try #require(saveBody["progress"] as? [String: Any], Comment(rawValue: saveResult.context))
-            let firstJobId = try #require(saveProgress["jobId"] as? String, Comment(rawValue: saveResult.context))
+            // --wait returns the archived job itself. Progress is a
+            // live-only field and may be absent from terminal records.
+            let firstJobId = try #require(saveBody["jobId"] as? String, Comment(rawValue: saveResult.context))
+            #expect(!firstJobId.isEmpty)
+            #expect(saveBody["finishedAt"] is String)
 
             // The save --wait response can observe the job's terminal state
             // before the per-frame projection has published its terminal
@@ -1381,6 +1371,7 @@ struct ControlSocketEndToEndTests {
             let jobStatusResult = try await step(["status", "--job", firstJobId])
             #expect(jobStatusResult.exitCode == 0, Comment(rawValue: jobStatusResult.context))
             let jobStatusBody = try resultObject(jobStatusResult)
+            #expect(jobStatusBody["jobId"] as? String == firstJobId)
             #expect(jobStatusBody["jobState"] as? String == "failed", Comment(rawValue: jobStatusResult.context))
             #expect(jobStatusBody["finishedAt"] is String, "a terminal job must carry finishedAt: \(jobStatusBody)")
             let frameErrorCodes = try #require(jobStatusBody["frameErrorCodes"] as? [String: String], Comment(rawValue: jobStatusResult.context))
@@ -1551,6 +1542,9 @@ struct ControlSocketEndToEndTests {
             let receipts = process.parsedLines().compactMap { $0["result"] as? [String: Any] }
                 .filter { $0["project"] != nil }
             #expect(receipts.count == 3)
+            #expect(receipts[0]["outstandingFrames"] as? [Int] == [])
+            #expect(receipts[1]["outstandingFrames"] as? [Int] == [])
+            #expect(receipts[2]["outstandingFrames"] as? [Int] == [1])
             #expect(Set(receipts.compactMap { $0["jobId"] as? String }).count == 3)
             #expect(Set(receipts.compactMap { $0["receiptPath"] as? String }).count == 3)
         } catch {
