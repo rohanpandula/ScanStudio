@@ -74,6 +74,10 @@ public enum FrameFailureLabel {
             title: "File already exists",
             body: "Writing this scan would overwrite an existing archived file, so it was refused. Change the output name or location."
         ),
+        ScanFailureCode.attendedBindingRequired: Copy(
+            title: "Review the batch",
+            body: "Check all the failed batch’s preview frames together before approving the scan."
+        ),
         manualReviewCode: Copy(
             title: "Needs review",
             body: "This frame needs its boundary confirmed before the scanner will move the film. Review the preview, then approve."

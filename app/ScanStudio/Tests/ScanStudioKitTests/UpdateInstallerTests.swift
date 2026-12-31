@@ -40,6 +40,63 @@ final class UpdateInstallerTests: XCTestCase {
         try super.tearDownWithError()
     }
 
+    func testStartupWithBlockedRollbackPath() throws {
+        let block = root.appendingPathComponent("NotADirectory")
+        let sentinel = Data("keep".utf8)
+        try sentinel.write(to: block)
+        let path = block.appendingPathComponent("Rollback", isDirectory: true)
+        let provider = UpdateInstallerProvider(appDirectory: applicationsDirectory, rollbackDirectory: path)
+        XCTAssertNil(provider.prepared)
+        XCTAssertTrue(provider.rollbackBlocked)
+        XCTAssertThrowsError(try provider.prepare()) { error in
+            XCTAssertEqual(error as? UpdateInstallError, .cannotSnapshot)
+        }
+        XCTAssertNil(provider.prepared)
+        XCTAssertEqual(try Data(contentsOf: block), sentinel)
+        XCTAssertEqual(try markerContents(at: applicationsDirectory.appendingPathComponent("ScanStudio.app")), "old")
+        try FileManager.default.removeItem(at: block)
+        XCTAssertFalse(provider.rollbackBlocked)
+        let installer = try provider.prepare()
+        XCTAssertTrue(try provider.prepare() === installer)
+    }
+
+    func testRegularFileAtRollbackPathCanBeRepairedWithoutRestart() throws {
+        let path = root.appendingPathComponent("Blocked", isDirectory: true)
+        let file = URL(fileURLWithPath: path.path, isDirectory: false)
+        try Data("hold".utf8).write(to: file)
+        let provider = UpdateInstallerProvider(appDirectory: applicationsDirectory, rollbackDirectory: path)
+        XCTAssertTrue(provider.rollbackBlocked)
+        XCTAssertThrowsError(try provider.prepare())
+        XCTAssertEqual(try Data(contentsOf: file), Data("hold".utf8))
+        try FileManager.default.removeItem(at: file)
+        XCTAssertFalse(provider.rollbackBlocked)
+        XCTAssertNoThrow(try provider.prepare())
+    }
+
+    func testPreparationDefersWritesAndRechecksRollbackFolder() throws {
+        let path = root.appendingPathComponent("Fresh")
+        let provider = UpdateInstallerProvider(appDirectory: applicationsDirectory, rollbackDirectory: path)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: path.path))
+        let first = try provider.prepare()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: path.path))
+        try FileManager.default.removeItem(at: path)
+        try Data("hold".utf8).write(to: path)
+        XCTAssertThrowsError(try provider.prepare())
+        XCTAssertTrue(first === provider.prepared)
+        XCTAssertEqual(try Data(contentsOf: path), Data("hold".utf8))
+    }
+
+    func testMissingInstallDirectoryKeepsUpdateUnavailable() throws {
+        let provider = UpdateInstallerProvider(
+            appDirectory: root.appendingPathComponent("Missing"),
+            rollbackDirectory: rollbackDirectory
+        )
+        XCTAssertThrowsError(try provider.prepare()) { error in
+            XCTAssertEqual(error as? UpdateInstallError, .badArguments)
+        }
+        XCTAssertNil(provider.prepared)
+    }
+
     func testInstallSwapsApp() throws {
         let installer = try makeInstaller()
         let archive = makeArchive(appName: "ScanStudio.app", in: sourceDirectory, version: "0.3.0-alpha.11")

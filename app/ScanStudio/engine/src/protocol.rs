@@ -147,6 +147,8 @@ pub enum ErrorCode {
     /// A real preview marked this frame as requiring an explicit human
     /// acknowledgement before the bridge will move it for capture.
     ManualReviewRequired,
+    /// The full batch requires a new attended confirmation before retry.
+    AttendedBindingRequired,
     /// The real bridge's live SAFE-02 re-check refused a motion-capable
     /// request. This reports readiness only; it never grants permission or
     /// changes the bridge latch.
@@ -1141,6 +1143,10 @@ mod tests {
             (ErrorCode::ManifestInvalid, "MANIFEST_INVALID"),
             (ErrorCode::ArchiveCollision, "ARCHIVE_COLLISION"),
             (ErrorCode::ManualReviewRequired, "MANUAL_REVIEW_REQUIRED"),
+            (
+                ErrorCode::AttendedBindingRequired,
+                "ATTENDED_BINDING_REQUIRED",
+            ),
             (ErrorCode::HwMotionNotArmed, "HW_MOTION_NOT_ARMED"),
             (ErrorCode::NotSupported, "NOT_SUPPORTED"),
             (ErrorCode::EjectFailed, "EJECT_FAILED"),

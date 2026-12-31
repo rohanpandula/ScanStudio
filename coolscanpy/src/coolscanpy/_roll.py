@@ -333,6 +333,15 @@ class Roll:
     suite's own seams (see tests/test_facade.py).
     """
 
+    class AttendedBindingRequired(ManualReviewRequired):
+        """Exact batch refused before reservation for missing attended receipts."""
+
+        def __init__(
+            self, message: str, *, slot: int, requested_slots: tuple[int, ...]
+        ) -> None:
+            super().__init__(message, slot=slot)
+            self.requested_slots = requested_slots
+
     def __init__(
         self,
         device: "Device",
@@ -1407,7 +1416,7 @@ class Roll:
                     or not approvals[slot].is_attended_roll_binding
                 ]
                 if unapproved:
-                    raise ManualReviewRequired(
+                    raise Roll.AttendedBindingRequired(
                         "roll boundary lattice confidence is "
                         f"{session.detection.confidence!r}; scanning it requires "
                         "an operator to approve every requested frame -- "
@@ -1415,6 +1424,7 @@ class Roll:
                         f"unapproved (first: slot {unapproved[0]}); call "
                         "approve(slot, attended=True) on each",
                         slot=unapproved[0],
+                        requested_slots=ordered_slots,
                     )
 
             if session.recipe.capture_route is not CaptureRoute.SINGLE_PASS_RGBI4:

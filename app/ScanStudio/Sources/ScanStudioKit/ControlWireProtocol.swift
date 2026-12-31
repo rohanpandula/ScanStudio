@@ -988,6 +988,11 @@ public struct ControlJobResult: Codable, Equatable, Sendable {
     /// still-live job.
     public let notAttemptedFrames: [Int]
     public let skippedFrames: [Int]?
+    /// Archived jobs only. Identity lists let an unattended caller verify
+    /// its selection without exposing receipt paths or using roll totals.
+    public let completedFrames: [Int]?
+    public let failedFrames: [Int]?
+    public let receiptedFrames: [Int]?
 
     public init(
         jobId: String? = nil,
@@ -1000,7 +1005,10 @@ public struct ControlJobResult: Codable, Equatable, Sendable {
         frameErrorMessages: [String: String] = [:],
         finishedAt: String? = nil,
         notAttemptedFrames: [Int] = [],
-        skippedFrames: [Int]? = nil
+        skippedFrames: [Int]? = nil,
+        completedFrames: [Int]? = nil,
+        failedFrames: [Int]? = nil,
+        receiptedFrames: [Int]? = nil
     ) {
         self.jobId = jobId
         self.jobState = jobState
@@ -1013,6 +1021,9 @@ public struct ControlJobResult: Codable, Equatable, Sendable {
         self.finishedAt = finishedAt
         self.notAttemptedFrames = notAttemptedFrames
         self.skippedFrames = skippedFrames
+        self.completedFrames = completedFrames
+        self.failedFrames = failedFrames
+        self.receiptedFrames = receiptedFrames
     }
 }
 

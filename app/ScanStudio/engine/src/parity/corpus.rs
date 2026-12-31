@@ -78,7 +78,19 @@ pub fn discover(root: &Path) -> Result<CorpusManifest, ParityError> {
         });
     }
 
-    slots.sort_by_key(|slot| slot.slot);
+    // Renderers normalize numeric slot IDs to the same output filename.
+    // Detect ambiguous input before any command can publish a candidate.
+    slots.sort_by(|a, b| (a.slot, &a.receipt_path).cmp(&(b.slot, &b.receipt_path)));
+    for pair in slots.windows(2) {
+        if pair[0].slot == pair[1].slot {
+            return Err(ParityError::Decode(format!(
+                "duplicate slot {} in {} and {}",
+                pair[0].slot,
+                pair[0].receipt_path.display(),
+                pair[1].receipt_path.display()
+            )));
+        }
+    }
 
     Ok(CorpusManifest {
         root: root.to_path_buf(),

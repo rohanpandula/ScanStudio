@@ -451,6 +451,47 @@ public struct ControlRunReceipt: Codable, Equatable, Sendable {
     /// directory yet" and "write failed" apart from "here is the file."
     public var receiptPath: String?
     public var approvedJobPath: String?
+    public private(set) var outstandingFrames: [Int]?
+
+    /// Missing evidence is unresolved, including replies from older hosts.
+    /// Preview blanks explicitly left out of the selection need no receipt.
+    public mutating func accountForHopper(_ job: ControlJobResult?) {
+        let selected = Set(frames.selected)
+        let allowed = Set(frames.skipped)
+        outstandingFrames = selected.sorted()
+        guard !selected.isEmpty, selected.count == frames.selected.count,
+              selected.isDisjoint(with: allowed), let job,
+              let id = job.jobId, !id.isEmpty, jobId == nil || jobId == id,
+              job.finishedAt?.isEmpty == false,
+              let completed = job.completedFrames, let failed = job.failedFrames,
+              let received = job.receiptedFrames, let skipped = job.skippedFrames else { return }
+
+        var unresolved = selected.subtracting(completed).union(selected.subtracting(received))
+        unresolved.formUnion(failed)
+        unresolved.formUnion(job.notAttemptedFrames)
+        unresolved.formUnion(Set(skipped).subtracting(allowed))
+        let errors = Set(job.frameErrorCodes.keys).union(job.frameErrorMessages.keys)
+        for key in errors {
+            guard let index = Int(key) else { return }
+            unresolved.insert(index)
+        }
+        if !unresolved.isEmpty {
+            outstandingFrames = unresolved.sorted()
+            return
+        }
+        guard job.jobState == .completed, job.pendingFrameCount == 0,
+              Set(completed) == selected, completed.count == selected.count,
+              Set(received) == selected, received.count == selected.count,
+              job.receiptCount == received.count,
+              job.completedFrameCount == selected.count,
+              Set(skipped).count == skipped.count else { return }
+        outstandingFrames = []
+    }
+
+    public var canAdvanceHopper: Bool {
+        jobState == "completed" && jobId?.isEmpty == false && receiptPath?.isEmpty == false
+            && !frames.selected.isEmpty && outstandingFrames == []
+    }
 
     public init() {}
 

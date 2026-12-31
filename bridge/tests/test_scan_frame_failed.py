@@ -775,6 +775,32 @@ def test_manual_review_required_summary_reason_emits_frame_failed_on_the_ok_path
     assert ok_entries[0]["reasons"] == {"1": "ManualReviewRequired"}
 
 
+def test_attended_binding_events_cover_only_the_requested_frames(tmp_path, monkeypatch):
+    reason = {
+        "code": "ATTENDED_BINDING_REQUIRED",
+        "reason_class": "AttendedBindingRequired",
+        "reason_message": "Review the requested previews",
+    }
+    summary = domain.ScanSummary(
+        completed=(), failed=(1, 3), stopped=False, failure_reasons={1: reason, 3: reason}
+    )
+    transport = _StubTransport(preview_thumbnails=3, start_scan_returns=summary)
+    svc, _, emit = _driven_service(tmp_path, monkeypatch, transport)
+    job = _start_scan(svc, tmp_path, emit, [1, 3])
+    _wait_for(lambda: emit.has("scan.completed"))
+    assert emit.payloads_of("scan.frameFailed") == [
+        {"jobId": job, "slot": i, "code": reason["code"], "message": reason["reason_message"]}
+        for i in (1, 3)
+    ]
+    assert emit.payload_of("scan.completed")["summary"] == {
+        "failed": [1, 3], "completed": [], "stopped": False
+    }
+    assert "scan.error" not in emit.names()
+    assert emit.names().index("scan.completed") > max(
+        i for i, name in enumerate(emit.names()) if name == "scan.frameFailed"
+    )
+
+
 def test_scan_start_ok_closure_has_no_reasons_key_when_nothing_failed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

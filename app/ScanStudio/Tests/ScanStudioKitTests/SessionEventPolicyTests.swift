@@ -32,6 +32,7 @@ private actor ProjectFlowEngineStub: EngineClientProtocol {
     private var pendingWaiters: [CheckedContinuation<Void, Never>] = []
     private var pendingRequestCount = 0
     private var scanRequests: [[Int]] = []
+    private(set) var submittedOutput: OutputRecipe?
     private var suspendPendingFrames = false
     private var failPendingFrames = false
 
@@ -101,6 +102,7 @@ private actor ProjectFlowEngineStub: EngineClientProtocol {
             guard let start = params as? ScanStartParams else {
                 throw ProjectFlowStubError.unexpectedMethod(method)
             }
+            submittedOutput = start.output
             scanRequests.append(start.frames)
             value = ScanStartResult(jobId: "recovery-job-\(scanRequests.count)")
         case "sim.loadMedia":
@@ -2214,6 +2216,67 @@ struct SessionEventPolicyTests {
         #expect(model.archiveDestination == "/tmp/saved/archive")
         #expect(model.positiveDestination == "/tmp/saved/positive")
         #expect(model.previewDestination == "/tmp/saved/preview")
+    }
+
+    @Test("first scan submits the pre-save renderer and unsuffixed naming draft at the new destinations")
+    @MainActor
+    func saveRollRenderingDraft() async throws {
+        for target in C41RenderTarget.allCases {
+            let source = try projectLifecycleFixture(id: "draft", completedFrames: [])
+            let project = ScanProject(
+                schemaVersion: 1, id: source.id, name: source.name, carrier: source.carrier,
+                frameCount: 6, filmProcess: .c41ColorNegative, recipes: source.recipes,
+                rollMetadata: source.rollMetadata, createdAt: source.createdAt, frames: source.frames
+            )
+            let client = ProjectFlowEngineStub(project: project)
+            let suite = "ScanStudioKitTests.draft.\(UUID().uuidString)"
+            let prefs = try #require(UserDefaults(suiteName: suite))
+            defer { prefs.removePersistentDomain(forName: suite) }
+            prefs.set("Default-####", forKey: "ScanStudio.filenameTemplateDefault.v1")
+            let model = SessionModel(engineClient: client, preferences: prefs)
+            #expect(model.rawExportFilenameTemplate == "Default-####")
+            await model.connect()
+            await model.loadCarrier(.strip6)
+            model.scanFilmProcess = .c41ColorNegative
+            model.archiveFilenameTemplate = "A-####"
+            model.rawExportFilenameTemplate = "R-####"
+            model.positiveFilenameTemplate = "P-####"
+            model.previewFilenameTemplate = "J-####"
+            model.saveEachOutputInOwnFolder = false
+            model.c41RenderTarget = target
+            model.flexColorImageSettingPath = "/fixture/setting"
+            model.flexColorInputIccPath = "/fixture/icc"
+            model.flexColorLutTablePath = "/fixture/lut"
+            model.coolColorsCheckoutPath = "/fixture/cool"
+            model.coolColorsBuilderRedPath = "/fixture/red"
+            model.coolColorsBuilderGreenPath = "/fixture/green"
+            model.coolColorsBuilderBluePath = "/fixture/blue"
+            let draft = model.outputRecipe
+            await model.createProject(name: "draft", carrier: .strip6, frameCount: 6, filmProcess: .c41ColorNegative)
+            #expect(model.outputRecipe.c41Render == draft.c41Render)
+            #expect(model.outputRecipe.archive.destination == project.recipes.archive.destination)
+            #expect(model.outputRecipe.positive.destination == project.recipes.positive.destination)
+            #expect(model.outputRecipe.preview.destination == project.recipes.preview.destination)
+            #expect(model.outputRecipe.rawExport.destination == project.recipes.rawExport.destination)
+            #expect(model.archiveFilenameTemplate == "A-####")
+            let token = PreviewIntentToken()
+            #expect(await model.requestPreview(.refreshSavedProject(token: token)) == .started)
+            establishCompletedPreview(frameCount: 6, operationID: token.id.uuidString, on: model)
+            await model.scanSingleFrame(1)
+            let sent = try #require(await client.submittedOutput)
+            #expect(sent.c41Render == draft.c41Render)
+            #expect(sent.archive.filenameTemplate == draft.archive.filenameTemplate)
+            #expect(sent.rawExport.filenameTemplate == draft.rawExport.filenameTemplate)
+            #expect(sent.positive.filenameTemplate == draft.positive.filenameTemplate)
+            #expect(sent.preview.filenameTemplate == draft.preview.filenameTemplate)
+            #expect(sent == model.outputRecipe)
+            model.handle(event: EngineEvent(name: "scan.completed", rawLine: Data(
+                #"{"event":"scan.completed","payload":{"jobId":"recovery-job-1","summary":{"completed":[],"failed":[],"skipped":[],"stopped":true}}}"#.utf8
+            )))
+            await model.openProject(directory: "/tmp/draft")
+            #expect(model.outputRecipe == project.recipes)
+            #expect(prefs.string(forKey: "ScanStudio.filenameTemplateDefault.v1") == "Default-####")
+        }
     }
 
     @Test("a saved naming default survives new-project creation while an opened recipe remains authoritative")

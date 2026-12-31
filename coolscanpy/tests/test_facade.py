@@ -3014,7 +3014,7 @@ class TestRollPreview:
             dev.close()
 
     def test_medium_confidence_roll_refuses_until_every_frame_is_attended(
-        self, fake_service_factory, tmp_path: Path
+        self, fake_service_factory, tmp_path: Path, monkeypatch
     ) -> None:
         """Attended binding, facade level (ScanStudio #24/#16/#42): the
         'previews fine but will not scan' roll refuses BEFORE any film moves,
@@ -3022,6 +3022,12 @@ class TestRollPreview:
         refusing once every requested frame carries an attended approval."""
 
         from dataclasses import replace as _replace
+        from types import SimpleNamespace
+
+        monkeypatch.setattr(
+            "coolscanpy.transport.adapter_identity.probe_adapter_identity",
+            lambda **kwargs: SimpleNamespace(is_strip_feeder=True),
+        )
 
         dev = _open_device(fake_service_factory)
         roll, _worker = _make_roll(tmp_path, dev, batch_spawner=_success_spawner([]))
@@ -3043,6 +3049,7 @@ class TestRollPreview:
                     with pytest.raises(coolscanpy.ManualReviewRequired) as excinfo:
                         next(iter(roll.scan_many(requested)))
                     assert "requires visual review" in str(excinfo.value)
+                    assert type(excinfo.value) is coolscanpy.ManualReviewRequired
                     roll.approve(slot)
 
             # Every flagged slot is now approved, yet the roll still refuses:
@@ -3050,6 +3057,8 @@ class TestRollPreview:
             with pytest.raises(coolscanpy.ManualReviewRequired) as excinfo:
                 next(iter(roll.scan_many(requested)))
             assert "approve every requested frame" in str(excinfo.value)
+            assert type(excinfo.value).__name__ == "AttendedBindingRequired"
+            assert excinfo.value.requested_slots == tuple(requested)
             assert excinfo.value.slot in requested
 
             # Approving only part of the batch is still not attendance.
@@ -3057,6 +3066,8 @@ class TestRollPreview:
             with pytest.raises(coolscanpy.ManualReviewRequired) as excinfo:
                 next(iter(roll.scan_many(requested)))
             assert excinfo.value.slot == requested[1]
+            assert type(excinfo.value) is coolscanpy.Roll.AttendedBindingRequired
+            assert excinfo.value.requested_slots == (1, 2)
 
             roll.approve(requested[1], attended=True)
             approvals = roll._approvals

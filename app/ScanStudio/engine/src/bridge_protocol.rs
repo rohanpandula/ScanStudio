@@ -98,8 +98,8 @@ impl<T> BridgeEvent<T> {
 }
 
 // ---------------------------------------------------------------------
-// Error codes — the 22 codes this engine names in its closed enum.
-// BRIDGE.md documents additional wire codes (24 in total) that travel
+// Error codes the engine names in its closed enum.
+// BRIDGE.md documents additional wire codes that travel
 // through the String-typed runtime paths below without an enum
 // variant (see `BridgeErrorEventPayload.code`). `recoverable` is
 // `true` only for `HARDWARE_LANE_BUSY`: retrying the identical request
@@ -125,6 +125,8 @@ pub enum BridgeErrorCode {
     AdapterUnsupported,
     FingerprintRefused,
     ManualReviewRequired,
+    /// The full batch requires a new attended confirmation before retry.
+    AttendedBindingRequired,
     RefeedRequired,
     TransportSmearDetected,
     GeometryValidationError,
@@ -890,6 +892,10 @@ mod tests {
                 BridgeErrorCode::ManualReviewRequired,
                 "MANUAL_REVIEW_REQUIRED",
             ),
+            (
+                BridgeErrorCode::AttendedBindingRequired,
+                "ATTENDED_BINDING_REQUIRED",
+            ),
             (BridgeErrorCode::RefeedRequired, "REFEED_REQUIRED"),
             (
                 BridgeErrorCode::TransportSmearDetected,
@@ -1161,7 +1167,7 @@ mod tests {
         assert_eq!(value["code"], json!("REFEED_REQUIRED"));
         round_trip(&payload);
 
-        // A code string outside the 22-member BridgeErrorCode enum must
+        // A code string outside the BridgeErrorCode enum must
         // still deserialize cleanly -- this is the entire point of typing
         // `code` as `String` rather than `BridgeErrorCode`.
         let future_code: BridgeScanErrorPayload = serde_json::from_value(json!({

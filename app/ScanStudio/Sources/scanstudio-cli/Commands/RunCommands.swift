@@ -182,7 +182,8 @@ enum RollRun {
         wait: Bool,
         allowUnverifiedHardware: Bool,
         options: GlobalOptions,
-        job: ScanJobDocument? = nil
+        job: ScanJobDocument? = nil,
+        hopper: Bool = false
     ) async throws -> ControlRunReceipt {
         let command = job == nil ? "roll.run" : "run"
         let client = try await CommandRunner.openConnection(command: command, options: options)
@@ -220,7 +221,7 @@ enum RollRun {
             name: name, carrier: carrier, requestedFrameCount: requestedFrameCount,
             filmProcess: filmProcess, skipBlank: skipBlank, autoApprove: autoApprove, wait: wait,
             previewDerivedExposure: previewDerivedExposure,
-            allowUnverifiedHardware: allowUnverifiedHardware, job: job,
+            allowUnverifiedHardware: allowUnverifiedHardware, job: job, hopper: hopper,
             command: command, options: options, client: client, receipt: &receipt, exitCode: &exitCode
         )
 
@@ -240,6 +241,7 @@ enum RollRun {
         previewDerivedExposure: Bool,
         allowUnverifiedHardware: Bool,
         job: ScanJobDocument?,
+        hopper: Bool,
         command: String,
         options: GlobalOptions,
         client: ControlChannelClient,
@@ -592,6 +594,7 @@ enum RollRun {
         switch terminalResponse {
         case .result(let data):
             let jobResult = try? JSONDecoder().decode(ControlJobResult.self, from: data)
+            if hopper { receipt.accountForHopper(jobResult) }
             receipt.jobId = jobResult?.jobId
             receipt.jobState = jobResult?.jobState.map { String(describing: $0) }
             if let activeMarker {
@@ -799,13 +802,14 @@ enum HopperRun {
                 previewDerivedExposure: previewDerivedExposure,
                 wait: true,
                 allowUnverifiedHardware: allowUnverifiedHardware,
-                options: rollOptions
+                options: rollOptions, hopper: true
             )
-            guard receipt.jobState == String(describing: JobState.completed) else {
+            guard receipt.canAdvanceHopper else {
+                let outstanding = receipt.outstandingFrames ?? receipt.frames.selected
                 try await emitFailure(
                     ControlErrorPayload(
                         .gateRefused,
-                        message: "Hopper mode stopped because roll \(sequence) did not complete."
+                        message: "Hopper stopped at roll \(sequence). Check the saved receipt and outstanding frames \(outstanding) before ejecting."
                     ),
                     options: rollOptions
                 )

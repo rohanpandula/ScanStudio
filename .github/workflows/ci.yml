@@ -40,6 +40,18 @@ jobs:
       - name: Test Swift app and Rust engine
         working-directory: app/ScanStudio
         run: make test
+      - name: Exercise CLI and control host with simulated film
+        working-directory: app/ScanStudio
+        env:
+          SCANSTUDIO_CLI_E2E: "1"
+        run: |
+          set -eu
+          df -h /tmp
+          export SCANSTUDIO_ENGINE_PATH="$PWD/engine/target/debug/scanstudio-engine"
+          test -x "$SCANSTUDIO_ENGINE_PATH"
+          for mode in in-process headless; do
+            HOST_MODE="$mode" swift test --skip-build --filter ControlSocketEndToEndTests
+          done
       - name: Test Apple Silicon packaging policy
         run: python3 -I -S -B -m unittest discover -s app/ScanStudio/scripts/tests -p 'test_*.py'
 

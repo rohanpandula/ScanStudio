@@ -22,6 +22,7 @@ public enum RollHTMLReportError: Error, LocalizedError, Equatable, Sendable {
     case destinationExists(String)
     case invalidBinding(String)
     case artifactChanged(String)
+    case thumbnailBudgetExceeded
 
     public var errorDescription: String? {
         switch self {
@@ -30,6 +31,7 @@ public enum RollHTMLReportError: Error, LocalizedError, Equatable, Sendable {
         case .invalidDestination(let path): "Report destination is invalid: \(path)"
         case .destinationExists(let path): "Report destination already exists: \(path)"
         case .invalidBinding(let detail): "Roll report artifact binding is invalid: \(detail)"
+        case .thumbnailBudgetExceeded: "Embedded previews would exceed 32 MiB. Run roll report with --metadata-only to verify the files and omit images."
         case .artifactChanged(let detail): "A retained roll artifact changed: \(detail)"
         }
     }
@@ -44,7 +46,8 @@ public enum RollHTMLReport {
 
     public static func write(
         projectDirectory: URL,
-        destination: URL? = nil
+        destination: URL? = nil,
+        metadataOnly: Bool = false
     ) throws -> RollHTMLReportResult {
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: projectDirectory.path, isDirectory: &isDirectory), isDirectory.boolValue else {
@@ -53,7 +56,7 @@ public enum RollHTMLReport {
         guard let project = ProjectSnapshotReader.read(projectDirectory.appendingPathComponent("manifest.json")) else {
             throw RollHTMLReportError.manifestUnreadable(projectDirectory.path)
         }
-        let data = try render(project: project, projectDirectory: projectDirectory)
+        let data = try render(project: project, projectDirectory: projectDirectory, metadataOnly: metadataOnly)
         let output = destination ?? projectDirectory.appendingPathComponent("report.html")
         guard output.path.hasPrefix("/"), !output.path.contains("\0") else {
             throw RollHTMLReportError.invalidDestination(output.path)
@@ -79,11 +82,28 @@ public enum RollHTMLReport {
             path: output.path,
             frameCount: project.frames.count,
             receiptCount: receipts,
-            embeddedThumbnailCount: embedded
+            embeddedThumbnailCount: metadataOnly ? 0 : embedded
         )
     }
 
-    public static func render(project: ScanProject, projectDirectory: URL) throws -> Data {
+    public static func render(
+        project: ScanProject, projectDirectory: URL, metadataOnly: Bool = false
+    ) throws -> Data {
+        if !metadataOnly {
+            // Bound the encoded payload before allocating any snapshots.
+            // Each receipt has its own padding, even when paths are shared.
+            var remaining = UInt64(maximumEmbeddedThumbnailBytes)
+            for frame in project.frames {
+                for receipt in frame.receipts {
+                    guard let bytes = receipt.outputs?.metadataBindings?.preview?.byteLength else { continue }
+                    // Division first keeps even UInt64.max declarations safe.
+                    guard bytes <= (remaining / 4) * 3 else {
+                        throw RollHTMLReportError.thumbnailBudgetExceeded
+                    }
+                    remaining -= ((bytes + 2) / 3) * 4
+                }
+            }
+        }
         var body: [String] = []
         body.append("<!doctype html><html><head><meta charset=\"utf-8\">")
         body.append("<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">")
@@ -103,12 +123,11 @@ public enum RollHTMLReport {
                 body.append("<p class=\"unknown\">No retained receipt.</p></article>")
                 continue
             }
-            var embeddedThumbnailBytes = 0
             for receipt in frame.receipts {
                 body.append(try render(
                     receipt: receipt,
                     projectDirectory: projectDirectory,
-                    embeddedThumbnailBytes: &embeddedThumbnailBytes
+                    metadataOnly: metadataOnly
                 ))
             }
             body.append("</article>")
@@ -120,7 +139,7 @@ public enum RollHTMLReport {
     private static func render(
         receipt: ScanReceipt,
         projectDirectory: URL,
-        embeddedThumbnailBytes: inout Int
+        metadataOnly: Bool
     ) throws -> String {
         let receiptHash = try hash(receipt)
         let pass = escape(receipt.passToken ?? "default")
@@ -154,7 +173,7 @@ public enum RollHTMLReport {
                     output.binding,
                     label: output.label,
                     projectDirectory: projectDirectory,
-                    embeddedThumbnailBytes: &embeddedThumbnailBytes
+                    metadataOnly: metadataOnly
                 )
                 html += "<li>\(escape(output.label)): <code>\(escape(output.binding.relativePath))</code> · <code>\(escape(output.binding.sha256))</code></li>"
                 if output.label == "Preview", let data {
@@ -170,7 +189,7 @@ public enum RollHTMLReport {
         _ binding: WrittenFileBinding,
         label: String,
         projectDirectory: URL,
-        embeddedThumbnailBytes: inout Int
+        metadataOnly: Bool
     ) throws -> Data? {
         let relative = binding.relativePath
         guard !relative.isEmpty, !relative.contains("\0"), !relative.hasPrefix("/"),
@@ -185,16 +204,14 @@ public enum RollHTMLReport {
             expectedSha256: binding.sha256
         )
         do {
-            if label == "Preview" {
-                guard let data = try SessionEvidenceExporter.verifiedSnapshot(of: entry),
+            if label == "Preview", !metadataOnly {
+                // The budget pass established that byteLength fits in Int64.
+                guard let data = try SessionEvidenceExporter.verifiedSnapshot(
+                    of: entry, maximumBytes: Int64(binding.byteLength)
+                ),
                       data.count == binding.byteLength else {
                     throw RollHTMLReportError.artifactChanged("\(label) byte length")
                 }
-                guard data.count <= Self.maximumEmbeddedThumbnailBytes,
-                      embeddedThumbnailBytes <= Self.maximumEmbeddedThumbnailBytes - data.count else {
-                    throw RollHTMLReportError.artifactChanged("embedded thumbnails exceed report limit")
-                }
-                embeddedThumbnailBytes += data.count
                 return data
             }
 

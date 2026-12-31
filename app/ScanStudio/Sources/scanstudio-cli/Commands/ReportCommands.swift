@@ -17,11 +17,15 @@ extension Roll {
         @Option(name: .customLong("to"), help: "New HTML file path. Defaults to DIRECTORY/report.html.")
         var destination: String?
 
+        @Flag(name: .customLong("metadata-only"), help: "Verify all retained files and omit embedded preview images.")
+        var metadataOnly = false
+
         func run() async throws {
             do {
                 let result = try RollHTMLReport.write(
                     projectDirectory: URL(fileURLWithPath: directory),
-                    destination: destination.map(URL.init(fileURLWithPath:))
+                    destination: destination.map(URL.init(fileURLWithPath:)),
+                    metadataOnly: metadataOnly
                 )
                 let output = try ControlCLIOutput.renderResult(
                     command: "roll.report",

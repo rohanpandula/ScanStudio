@@ -120,6 +120,7 @@ public actor EngineClient {
     /// flow discarding data the engine already sends on every connection.
     public private(set) var engineVersion: String?
 
+    private let inputContinuation: AsyncStream<Data>.Continuation
     private let eventsContinuation: AsyncStream<EngineEvent>.Continuation
     public nonisolated let events: AsyncStream<EngineEvent>
 
@@ -162,22 +163,31 @@ public actor EngineClient {
         self.events = stream
         self.eventsContinuation = continuation
 
+        let (input, sink) = AsyncStream<Data>.makeStream()
+        self.inputContinuation = sink
         try process.run()
 
-        // All stored properties are set at this point, so `self` may now be
-        // captured (weakly, to avoid a retain cycle through
-        // stdoutPipe -> readabilityHandler -> self -> stdoutPipe).
-        let stdoutHandleForClosure = self.stdoutHandle
-        stdoutHandleForClosure.readabilityHandler = { [weak self] handle in
+        // FileHandle serializes callbacks. Keep their order across the
+        // actor hop, including partial lines and the last bytes before EOF.
+        stdoutHandle.readabilityHandler = { handle in
             let data = handle.availableData
-            guard let self else { return }
             if data.isEmpty {
-                Task { await self.handleProcessTermination() }
+                handle.readabilityHandler = nil
+                sink.finish()
             } else {
-                Task { await self.feedIncoming(data) }
+                sink.yield(data)
             }
         }
+        Task { [weak self] in
+            for await chunk in input {
+                guard let self else { return }
+                await self.feedIncoming(chunk)
+            }
+            await self?.handleProcessTermination()
+        }
     }
+
+    deinit { inputContinuation.finish() }
 
     /// Sends `{id, method, params}` and awaits the matching `{id, result}` /
     /// `{id, error}` response. Every call (other than `engine.hello` itself)
@@ -338,6 +348,7 @@ public actor EngineClient {
     // MARK: - Incoming data handling
 
     private func feedIncoming(_ data: Data) {
+        guard !terminationHandled else { return }
         let lines = lineFramer.feed(data)
         for line in lines {
             handleLine(line)
@@ -435,6 +446,7 @@ public actor EngineClient {
     private func performTermination() async {
         terminationHandled = true
         stdoutHandle.readabilityHandler = nil
+        inputContinuation.finish()
         handshakeTask?.cancel()
         handshakeTask = nil
         failAllPendingRequests(with: Self.clientTerminatedError)

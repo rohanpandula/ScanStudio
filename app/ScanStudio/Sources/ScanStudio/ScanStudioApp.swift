@@ -302,21 +302,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 isDirectory: true
             )
         let rollbackDirectory = supportURL.appendingPathComponent("Rollback", isDirectory: true)
-        // The rollback directory is created up front: `UpdateInstaller` only
-        // rejects non-existent directories, and `/Applications` always exists
-        // on macOS, so this construction cannot throw once the directory
-        // exists.
-        try? FileManager.default.createDirectory(
-            at: rollbackDirectory,
-            withIntermediateDirectories: true
-        )
         // Independent publisher root: nil for today's ad-hoc/unstamped build,
         // which deliberately leaves installation disabled. Once a real Team ID
         // is stamped into the signed Info.plist, this factory also requires the
         // running app's matching Developer ID designated requirement, secure
         // timestamp, and stapled notarization ticket.
         let publisherTrust = UpdatePublisherTrust.currentApplication()
-        let installer = try! UpdateInstaller(
+        let installer = UpdateInstallerProvider(
             appDirectory: URL(fileURLWithPath: "/Applications", isDirectory: true),
             rollbackDirectory: rollbackDirectory,
             publisherTrust: publisherTrust

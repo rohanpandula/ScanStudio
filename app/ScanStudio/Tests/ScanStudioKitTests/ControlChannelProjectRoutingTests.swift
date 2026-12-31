@@ -806,6 +806,46 @@ struct ControlChannelProjectRoutingTests {
         #expect(await stub.recordedMethods.isEmpty)
     }
 
+    @Test("Repeated refusals keep their request IDs and a fresh run starts only once")
+    @MainActor
+    func repeatedSaveDoesNotSucceed() async {
+        let (model, stub, dispatcher) = await makeDispatcher()
+        await greet(dispatcher)
+        let params = ControlRollSaveParams(
+            name: "Test roll", carrier: .mounted, frameCount: 1, filmProcess: .c41ColorNegative, motionConfirmed: true
+        )
+        for id: UInt64 in [31, 32] {
+            let response = await dispatcher.handle(.rollSave(id: id, params: params))
+            expectFailure(response, id: id, code: .gateRefused)
+        }
+        #expect(await stub.recordedMethods.isEmpty)
+        #expect(await prepareForRollSaveReadiness(model))
+        await stub.clearLog()
+        let retry = await dispatcher.handle(.rollSave(id: 33, params: params))
+        guard case .success(33, .rollSave(let saved)) = retry else {
+            Issue.record("Expected one saved roll after fixing the selection")
+            return
+        }
+        #expect(saved.outcome == "started")
+        for id: UInt64 in [34, 35] {
+            expectFailure(await dispatcher.handle(.rollSave(id: id, params: params)), id: id, code: .gateRefused)
+        }
+        let methods = await stub.recordedMethods
+        #expect(methods.filter { $0 == "project.create" }.count == 1)
+        #expect(methods.filter { $0 == "scan.start" }.count == 1)
+    }
+
+    @Test("Repeated close refusals never acknowledge closing an absent roll")
+    @MainActor
+    func repeatedCloseIsRefused() async {
+        let (_, stub, dispatcher) = await makeDispatcher()
+        await greet(dispatcher)
+        for id: UInt64 in [51, 52] {
+            expectFailure(await dispatcher.handle(.rollCloseCompleted(id: id)), id: id, code: .gateRefused)
+        }
+        #expect(await stub.recordedMethods.isEmpty)
+    }
+
     @Test("roll.save with no selected frames is refused, carrying SessionModel's own message")
     @MainActor
     func rollSaveWithNoSelectedFramesIsRefused() async {
@@ -1042,6 +1082,21 @@ struct ControlChannelProjectRoutingTests {
         #expect(await stub.recordedMethods.isEmpty)
     }
 
+    @Test("Invalid output retention cannot replace a working recipe")
+    @MainActor
+    func rejectedOutputsDoNotMutate() async {
+        let (model, stub, dispatcher) = await makeDispatcher()
+        await greet(dispatcher)
+        let saved = model.outputRecipe
+        let invalid = OutputRecipe(
+            archive: ArchiveRecipe(enabled: false, filenameTemplate: "M#", destination: "/tmp", fullCapturePackage: true),
+            rawExport: saved.rawExport, positive: saved.positive, preview: saved.preview
+        )
+        expectFailure(await dispatcher.handle(.outputsSet(id: 40, params: .init(outputs: invalid))), id: 40, code: .invalidParams)
+        #expect(model.outputRecipe == saved)
+        #expect(await stub.recordedMethods.isEmpty)
+    }
+
     @Test("outputs.set followed by outputs.get round-trips the OutputRecipe")
     @MainActor
     func outputsSetRoundTripsThroughOutputsGet() async {
@@ -1188,5 +1243,162 @@ struct ControlChannelProjectRoutingTests {
         expectFailure(response, id: 1, code: .invalidParams)
         #expect(!FileManager.default.fileExists(atPath: directory.path))
         #expect(await stub.recordedMethods.isEmpty)
+    }
+}
+
+extension ControlChannelProjectRoutingTests {
+    @MainActor
+    @Test("An external raw folder needs a new choice if a metadata output is enabled")
+    func externalRawRoleChange() async throws {
+        let (model, stub, _) = await makeDispatcher()
+        try #require(await prepareForResumeBatchReadiness(model))
+        let external = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: external, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: external) }
+        model.rawExportEnabled = true
+        model.masterTIFFEnabled = false
+        model.positiveEnabled = false
+        model.previewEnabled = false
+        model.saveLocation = external.path
+        #expect(model.scanReadiness(for: [1]).isReady)
+        model.masterTIFFEnabled = true
+        #expect(!model.scanReadiness(for: [1]).isReady)
+        model.masterTIFFEnabled = false
+        model.positiveEnabled = true
+        #expect(!model.scanReadiness(for: [1]).isReady)
+        model.positiveEnabled = false
+        model.previewEnabled = true
+        #expect(!model.scanReadiness(for: [1]).isReady)
+        await model.startMockScan(frames: [1], passToken: nil)
+        #expect(model.lastErrorMessage?.contains("JPEG") == true)
+        #expect(model.saveLocation == external.path)
+        model.previewEnabled = false
+        #expect(model.scanReadiness(for: [1]).isReady)
+        #expect(!(await stub.recordedMethods).contains("scan.start"))
+    }
+
+    @Test("Roll folder choices validate all enabled roles and support recovery")
+    @MainActor
+    func rollFolderChoices() async throws {
+        let (model, stub, _) = await makeDispatcher()
+        let fm = FileManager.default
+        let folder = fm.temporaryDirectory.appending(path: UUID().uuidString)
+        let roll = folder.appending(path: "Roll")
+        let child = roll.appending(path: "Prints")
+        let sibling = folder.appending(path: "Roll 2")
+        let alias = folder.appending(path: "Link")
+        let other = roll.appending(path: "Shortcut")
+        try fm.createDirectory(at: child, withIntermediateDirectories: true)
+        try fm.createDirectory(at: sibling, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: folder) }
+        try fm.createSymbolicLink(at: alias, withDestinationURL: roll)
+        try fm.createSymbolicLink(at: other, withDestinationURL: sibling)
+
+        #expect(model.chooseOutputFolder(child, forRoll: roll.path) != nil)
+        await model.openProject(directory: roll.path)
+        #expect(model.saveLocation.isEmpty)
+        #expect(model.outputFolderPrompt.contains(roll.path))
+        for separate in [false, true] {
+            model.saveEachOutputInOwnFolder = separate
+            for mask in 1...15 {
+                model.masterTIFFEnabled = mask & 1 != 0
+                model.rawExportEnabled = mask & 2 != 0
+                model.positiveEnabled = mask & 4 != 0
+                model.previewEnabled = mask & 8 != 0
+                for selected in [roll, child, alias, alias.appending(path: "Prints"), sibling, other] {
+                    let before = model.outputRecipe
+                    let reason = model.chooseOutputFolder(selected, forRoll: roll.path)
+                    let external = selected == sibling || selected == other
+                    let accepted = !external || mask == 2
+                    #expect((reason == nil) == accepted)
+                    if accepted {
+                        #expect(model.outputFolderGuidance == nil)
+                        let chosen = URL(fileURLWithPath: model.saveLocation)
+                        #expect(chosen.resolvingSymlinksInPath().path == selected.resolvingSymlinksInPath().path)
+                        if selected == alias { #expect(model.saveLocation == roll.path) }
+                        if mask == 2 { #expect(model.outputFolderPrompt.contains("outside")) }
+                    } else {
+                        #expect(model.outputRecipe == before)
+                        if model.masterTIFFEnabled { #expect(reason?.contains("Master TIFF") == true) }
+                        if model.positiveEnabled { #expect(reason?.contains("Positive TIFF") == true) }
+                        if model.previewEnabled { #expect(reason?.contains("JPEG") == true) }
+                    }
+                }
+            }
+        }
+        #expect(try fm.contentsOfDirectory(atPath: child.path).isEmpty)
+        #expect(try fm.contentsOfDirectory(atPath: sibling.path).isEmpty)
+        let prior = model.outputRecipe
+        #expect(model.chooseOutputFolder(sibling, forRoll: sibling.path) != nil)
+        #expect(model.outputRecipe == prior)
+        #expect(!(await stub.recordedMethods).contains("scan.start"))
+    }
+
+    @Test("An unusable role subfolder preserves the last accepted folder and its contents")
+    @MainActor
+    func conflictingChild() async throws {
+        let (model, _, _) = await makeDispatcher()
+        let fm = FileManager.default
+        let roll = fm.temporaryDirectory.appending(path: UUID().uuidString)
+        let child = roll.appending(path: "Ready")
+        try fm.createDirectory(at: child, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: roll) }
+        await model.openProject(directory: roll.path)
+        model.saveEachOutputInOwnFolder = true
+        model.masterTIFFEnabled = true
+        model.masterFolderName = "Master TIFF"
+        try #require(model.chooseOutputFolder(child, forRoll: roll.path) == nil)
+        let previous = model.saveLocation
+        let blocked = roll.appending(path: "Master TIFF")
+        try Data("kept".utf8).write(to: blocked)
+        #expect(model.chooseOutputFolder(roll, forRoll: roll.path)?.contains("Master TIFF") == true)
+        #expect(model.chooseOutputFolder(blocked, forRoll: roll.path) != nil)
+        #expect(model.saveLocation == previous)
+        #expect(try Data(contentsOf: blocked) == Data("kept".utf8))
+        try fm.removeItem(at: blocked)
+        try fm.createSymbolicLink(at: blocked, withDestinationURL: child)
+        #expect(model.chooseOutputFolder(roll, forRoll: roll.path) != nil)
+        #expect(model.saveLocation == previous)
+        model.masterFolderName = "New master"
+        #expect(model.chooseOutputFolder(roll, forRoll: roll.path) == nil)
+        #expect(!fm.fileExists(atPath: roll.appending(path: "New master").path))
+        model.saveLocation = ""
+        #expect(model.outputFolderGuidance == nil)
+        #expect(model.outputRecipe.archive.destination == model.archiveDestination)
+    }
+
+    @Test("Raw-only export leaves disabled destinations available on reopening the roll")
+    @MainActor
+    func reopenRawOnly() async throws {
+        let (model, _, _) = await makeDispatcher()
+        let fm = FileManager.default
+        let temp = fm.temporaryDirectory.appending(path: UUID().uuidString)
+        let roll = temp.appending(path: "Roll")
+        let external = temp.appending(path: "Export")
+        try fm.createDirectory(at: roll, withIntermediateDirectories: true)
+        try fm.createDirectory(at: external, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: temp) }
+        await model.openProject(directory: roll.path)
+        model.archiveDestination = roll.appending(path: "Original master").path
+        model.positiveDestination = roll.appending(path: "Original positive").path
+        model.previewDestination = roll.appending(path: "Original preview").path
+        model.rawExportEnabled = true
+        model.masterTIFFEnabled = false
+        model.positiveEnabled = false
+        model.previewEnabled = false
+        let before = model.outputRecipe
+        try #require(model.chooseOutputFolder(external, forRoll: roll.path) == nil)
+        let data = try JSONEncoder().encode(model.outputRecipe)
+        let saved = try JSONDecoder().decode(OutputRecipe.self, from: data)
+        model.applyOutputRecipe(saved)
+        #expect(model.saveLocation.isEmpty)
+        model.masterTIFFEnabled = true
+        model.positiveEnabled = true
+        model.previewEnabled = true
+        #expect(model.outputRecipe.rawExport.destination.hasPrefix(external.resolvingSymlinksInPath().path + "/"))
+        #expect(model.outputRecipe.archive.destination == before.archive.destination)
+        #expect(model.outputRecipe.positive.destination == before.positive.destination)
+        #expect(model.outputRecipe.preview.destination == before.preview.destination)
+        #expect(RollOutputFolder.restriction(root: roll.path, outputs: model.outputRecipe) == nil)
     }
 }

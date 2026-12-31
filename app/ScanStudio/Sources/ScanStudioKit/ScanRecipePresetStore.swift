@@ -227,6 +227,9 @@ public struct ScanRecipePresetStore: Sendable {
     }
 
     private static func validateOutput(_ output: OutputRecipe) throws {
+        if let reason = ScanReadinessPolicy.retentionDecision(for: output).reason {
+            throw ScanRecipePresetStoreError.invalidRecipe(reason)
+        }
         let recipes = [
             (output.archive.enabled, output.archive.filenameTemplate, output.archive.destination),
             (output.rawExport.enabled, output.rawExport.filenameTemplate, output.rawExport.destination),

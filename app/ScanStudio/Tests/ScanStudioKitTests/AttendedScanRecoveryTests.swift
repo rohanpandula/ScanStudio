@@ -24,6 +24,7 @@ private actor AttendedRecoveryEngineStub: EngineClientProtocol {
     private var approvalWaiters: [CheckedContinuation<Void, Never>] = []
     private var recordedCalls: [AttendedRecoveryCall] = []
     private var scanStartCount = 0
+    private(set) var scanRequests: [ScanStartParams] = []
 
     private let device = DeviceInfo(
         deviceId: "real-attended-recovery",
@@ -128,6 +129,7 @@ private actor AttendedRecoveryEngineStub: EngineClientProtocol {
             guard let params = params as? ScanStartParams else {
                 throw AttendedRecoveryStubError.unexpectedParams(method)
             }
+            scanRequests.append(params)
             scanStartCount += 1
             recordedCalls.append(.scanStart(frames: params.frames))
             value = ScanStartResult(jobId: "attended-job-\(scanStartCount)")
@@ -161,6 +163,25 @@ private actor AttendedRecoveryEngineStub: EngineClientProtocol {
 
 @Suite("Typed attended scan recovery")
 struct AttendedScanRecoveryTests {
+    @Test("A conflicting unattempted list cannot authorize even a fully typed failure")
+    @MainActor
+    func contradictoryTerminalSummaryRefusesApproval() async {
+        let (model, client) = await preparedModel()
+        await model.startMockScan()
+        for frame in 1...2 {
+            emitFailure(model, frameIndex: frame, code: ScanFailureCode.attendedBindingRequired,
+                        message: "Review all frames")
+        }
+        model.handle(event: EngineEvent(
+            name: "scan.completed",
+            rawLine: Data(
+                #"{"event":"scan.completed","payload":{"jobId":"attended-job-1","summary":{"completed":[],"failed":[1,2],"skipped":[],"notAttempted":[2],"stopped":false}}}"#.utf8
+            )
+        ))
+        #expect(!model.canApproveEveryFrameAndScan)
+        #expect(await client.calls() == [.scanStart(frames: [1, 2])])
+    }
+
     @MainActor
     private func preparedModel(
         client: AttendedRecoveryEngineStub = AttendedRecoveryEngineStub()
@@ -287,6 +308,84 @@ struct AttendedScanRecoveryTests {
         await model.startMockScan()
         #expect(model.lastErrorMessage?.hasPrefix("ATTENDED_RETRY_CONSUMED:") == true)
         #expect(await client.calls().count == 4)
+    }
+
+    @Test("Previewing a review or submitting another offer’s ID issues no approval")
+    @MainActor
+    func reviewBindsExactRequest() async throws {
+        let (model, client) = await preparedModel()
+        await model.startMockScan(frames: [2], passToken: nil)
+        emitFailure(model, frameIndex: 2, code: ScanFailureCode.attendedBindingRequired,
+                    message: "Review the original request")
+        emitCompletion(model, completed: [], failed: [2])
+        let offer = try #require(model.attendedReview)
+        model.selectAllFrames()
+        #expect(model.attendedReview == offer)
+        #expect(offer.frames == [2])
+        #expect(offer.previews.count == 1)
+        #expect(offer.previews[2]?.imagePath == "/tmp/attended-preview-2.tif")
+        #expect(await model.approveEveryFrameAndScan(reviewID: UUID()) == false)
+        #expect(await client.calls() == [.scanStart(frames: [2])])
+        #expect(await model.approveEveryFrameAndScan(reviewID: offer.id))
+        #expect(model.attendedReview == nil)
+        #expect(await client.calls() == [
+            .scanStart(frames: [2]), .approve(frameIndex: 2, attended: true), .scanStart(frames: [2])
+        ])
+    }
+
+    @Test("Other failures omitted from a terminal summary still disqualify the review")
+    @MainActor
+    func extraFailurePreventsAttendedRetry() async {
+        let (model, client) = await preparedModel()
+        await model.startMockScan(frames: [1], passToken: nil)
+        emitFailure(model, frameIndex: 1, code: ScanFailureCode.attendedBindingRequired,
+                    message: "Refused")
+        emitFailure(model, frameIndex: 2, code: "MANUAL_REVIEW_REQUIRED", message: "Unrelated")
+        emitCompletion(model, completed: [], failed: [1])
+        #expect(model.attendedReview == nil)
+        #expect(await client.calls() == [.scanStart(frames: [1])])
+    }
+
+    @Test("An attended retry preserves the pass and the exact metering refusal policy")
+    @MainActor
+    func attendedRetryPreservesOptions() async throws {
+        let (model, client) = await preparedModel()
+        await model.startMockScan(
+            frames: [1, 2], passToken: "B02", onFrameFailure: .skip,
+            allowedMeterRefusalSlots: [2]
+        )
+        for frame in 1...2 {
+            emitFailure(model, frameIndex: frame, code: ScanFailureCode.attendedBindingRequired,
+                        message: "Review all frames")
+        }
+        emitCompletion(model, completed: [], failed: [1, 2])
+        #expect(await model.approveEveryFrameAndScan())
+        let requests = await client.scanRequests
+        try #require(requests.count == 2)
+        #expect(requests[1].passToken == "B02")
+        #expect(requests[1].onFrameFailure == .skip)
+        #expect(requests[1].allowedMeterRefusalSlots == [2])
+        #expect(requests[1].frames == requests[0].frames)
+        #expect(requests[1].recipe == requests[0].recipe)
+        #expect(requests[1].processing == requests[0].processing)
+        #expect(requests[1].output == requests[0].output)
+    }
+
+    @Test("Changed settings invalidate a retry before any approval or film movement")
+    @MainActor
+    func changedCapturePreventsAttendedRetry() async {
+        let (model, client) = await preparedModel()
+        await model.startMockScan()
+        for frame in 1...2 {
+            emitFailure(model, frameIndex: frame, code: ScanFailureCode.attendedBindingRequired,
+                        message: "Review all frames")
+        }
+        emitCompletion(model, completed: [], failed: [1, 2])
+        #expect(model.canApproveEveryFrameAndScan)
+        model.scanResolutionDpi = model.scanResolutionDpi == 2000 ? 4000 : 2000
+        #expect(!model.canApproveEveryFrameAndScan)
+        #expect(await model.approveEveryFrameAndScan() == false)
+        #expect(await client.calls().count == 1)
     }
 
     @Test("mixed or generic zero-completed failures stay prominent but never offer attended recovery")

@@ -588,18 +588,18 @@ public final class ControlChannelDispatcher {
             catch { return .failure(id: id, error: ControlErrorPayload(.invalidParams, message: "Invalid preflight recipe: \(error)")) }
             return .success(id: id, result: .scanPreflight(ScanPreflightReport.evaluate(
                 status: buildStatusResult(), frames: frames,
-                readiness: sessionModel.scanReadiness(for: frames),
+                readiness: sessionModel.scanReadiness(for: frames, outputs: outputs),
                 capture: capture, outputs: outputs,
                 expectedDeviceId: params.deviceId
             )))
         case .scannerList(let id):
-            let errorMessageBefore = sessionModel.lastErrorMessage
+            let failureBefore = sessionModel.failureSequence
             await sessionModel.refreshAvailableDevices(rescan: false)
-            return scannerListResponse(id: id, errorMessageBefore: errorMessageBefore)
+            return scannerListResponse(id: id, failureBefore: failureBefore)
         case .scannerRescan(let id):
-            let errorMessageBefore = sessionModel.lastErrorMessage
+            let failureBefore = sessionModel.failureSequence
             await sessionModel.refreshAvailableDevices(rescan: true)
-            return scannerListResponse(id: id, errorMessageBefore: errorMessageBefore)
+            return scannerListResponse(id: id, failureBefore: failureBefore)
         case .scannerRefresh(let id):
             // D-11: a live, non-motion status re-read through the exact
             // method `HardwareMotionReadinessView`'s own refresh button
@@ -607,9 +607,9 @@ public final class ControlChannelDispatcher {
             // already handles a lost session via `invalidateConnection`
             // (SessionModel.swift), so a `nil` `scanner` here is an honest
             // "the refresh found nothing," not a decode gap.
-            let errorMessageBefore = sessionModel.lastErrorMessage
+            let failureBefore = sessionModel.failureSequence
             await sessionModel.refreshScannerStatus()
-            return scannerRefreshResponse(id: id, errorMessageBefore: errorMessageBefore)
+            return scannerRefreshResponse(id: id, failureBefore: failureBefore)
         case .simLoadMedia(let id, let params):
             guard let carrier = SimulatedFilmCarrier(rawValue: params.carrier),
                   params.previewFixture == nil || ["textured", "boundaryAndBlank"].contains(params.previewFixture ?? ""),
@@ -621,9 +621,9 @@ public final class ControlChannelDispatcher {
             guard sessionModel.device?.deviceId.hasPrefix("sim-") == true else {
                 return .failure(id: id, error: ControlErrorPayload(.invalidParams, message: "sim.loadMedia requires a connected simulator."))
             }
-            let errorMessageBefore = sessionModel.lastErrorMessage
+            let failureBefore = sessionModel.failureSequence
             await sessionModel.loadCarrier(carrier, previewFixture: params.previewFixture, abortAtFrame: params.abortAtFrame, abortCode: params.abortCode, stallAtFrame: params.stallAtFrame)
-            if case .failure(let failureId, let error) = outcome(id: id, errorMessageBefore: errorMessageBefore) {
+            if case .failure(let failureId, let error) = outcome(id: id, failureBefore: failureBefore) {
                 return .failure(id: failureId, error: error)
             }
             return .success(id: id, result: .status(buildStatusResult()))
@@ -631,9 +631,9 @@ public final class ControlChannelDispatcher {
             // A `nil` `deviceId` is legitimate: it means "let
             // `DeviceSelectionPolicy` resolve the target", the same as the
             // GUI's own no-argument connect.
-            let errorMessageBefore = sessionModel.lastErrorMessage
+            let failureBefore = sessionModel.failureSequence
             await sessionModel.connect(deviceId: params.deviceId, allowUnverifiedHardware: params.allowUnverifiedHardware)
-            switch outcome(id: id, errorMessageBefore: errorMessageBefore) {
+            switch outcome(id: id, failureBefore: failureBefore) {
             case .success:
                 // D-16: `alreadyConnected` reflects this exact connect's
                 // own outcome (`SessionModel.connect` clears it at the top
@@ -645,9 +645,9 @@ public final class ControlChannelDispatcher {
                 return .failure(id: failureId, error: error)
             }
         case .scannerDisconnect(let id):
-            let errorMessageBefore = sessionModel.lastErrorMessage
+            let failureBefore = sessionModel.failureSequence
             await sessionModel.disconnect()
-            return outcome(id: id, errorMessageBefore: errorMessageBefore)
+            return outcome(id: id, failureBefore: failureBefore)
         case .previewAcquire(let id, let params):
             // The confirmation check already ran in the preamble above, so
             // `filmLoadedConfirmed == true` is guaranteed here. This is the
@@ -839,7 +839,7 @@ public final class ControlChannelDispatcher {
                 guard let replayed = await sessionModel.replayPersistedFrameAlignments(),
                       let operationId = sessionModel.latestCompletedPreviewOperationId
                 else {
-                    return outcome(id: id, errorMessageBefore: nil)
+                    return outcome(id: id, failureBefore: nil)
                 }
                 let applied = replayed.map {
                     ControlFramePlacement(
@@ -861,7 +861,7 @@ public final class ControlChannelDispatcher {
                 rows: params.rows,
                 offsetsByFrameIndex: offsets
             ), let operationId = sessionModel.latestCompletedPreviewOperationId else {
-                return outcome(id: id, errorMessageBefore: nil)
+                return outcome(id: id, failureBefore: nil)
             }
             return .success(id: id, result: .framesPlace(ControlFramesPlaceResult(
                 operationId: operationId,
@@ -872,16 +872,16 @@ public final class ControlChannelDispatcher {
             if let error = validatedFrameIndex(params.frameIndex, method: request.methodName) {
                 return .failure(id: id, error: error)
             }
-            let errorMessageBefore = sessionModel.lastErrorMessage
+            let failureBefore = sessionModel.failureSequence
             await sessionModel.setFrameExcluded(params.frameIndex, excluded: false)
-            return outcome(id: id, errorMessageBefore: errorMessageBefore)
+            return outcome(id: id, failureBefore: failureBefore)
         case .framesExclude(let id, let params):
             if let error = validatedFrameIndex(params.frameIndex, method: request.methodName) {
                 return .failure(id: id, error: error)
             }
-            let errorMessageBefore = sessionModel.lastErrorMessage
+            let failureBefore = sessionModel.failureSequence
             await sessionModel.setFrameExcluded(params.frameIndex, excluded: true)
-            return outcome(id: id, errorMessageBefore: errorMessageBefore)
+            return outcome(id: id, failureBefore: failureBefore)
         case .reviewApprove(let id, _):
             // Confirmation already checked in the preamble above.
             // `approvePendingManualReviewAndStart()` returns silently (no
@@ -902,9 +902,9 @@ public final class ControlChannelDispatcher {
             // routed here. It approves every frame against a different
             // confirmation contract and needs its own D-05 command name --
             // Phase 2 / CLI-05 work. Do not add it to this arm.
-            let errorMessageBefore = sessionModel.lastErrorMessage
+            let failureBefore = sessionModel.failureSequence
             await sessionModel.approvePendingManualReviewAndStart()
-            return outcome(id: id, errorMessageBefore: errorMessageBefore)
+            return outcome(id: id, failureBefore: failureBefore)
         case .settingsGet(let id):
             return .success(id: id, result: .settings(ControlSettingsResult(
                 capture: sessionModel.captureRecipe,
@@ -924,6 +924,9 @@ public final class ControlChannelDispatcher {
             if let refusal = jobActiveBusyRefusal(method: "outputs.set") {
                 return .failure(id: id, error: refusal)
             }
+            if let reason = ScanReadinessPolicy.retentionDecision(for: params.outputs).reason {
+                return .failure(id: id, error: ControlErrorPayload(.invalidParams, message: reason))
+            }
             // Delegates to the same private `applyRecipes(_:)` path
             // `openProject(directory:)` already uses -- no individual output
             // field is written from the dispatcher.
@@ -939,10 +942,9 @@ public final class ControlChannelDispatcher {
                         .invalidParams, message: "This roll is already saved. Open or scan the existing project."
                     ))
                 }
-                let errorMessageBefore = sessionModel.lastErrorMessage
                 await sessionModel.createProject(name: params.name, carrier: params.carrier, frameCount: params.frameCount, filmProcess: params.filmProcess)
                 guard sessionModel.project != nil, sessionModel.lastErrorMessage == nil else {
-                    return outcome(id: id, errorMessageBefore: errorMessageBefore)
+                    return outcome(id: id, failureBefore: nil)
                 }
                 return .success(id: id, result: .rollSave(ControlRollSaveResult(
                     saved: true,
@@ -956,10 +958,9 @@ public final class ControlChannelDispatcher {
             // `selectedFrames.isEmpty`) before its own busy flag would even
             // apply, so the shared `outcome` helper still produces a typed
             // refusal carrying the model's own explanation for either one.
-            let errorMessageBefore = sessionModel.lastErrorMessage
             let saved = await sessionModel.saveRollAndScanSelectedFrames(name: params.name, carrier: params.carrier, frameCount: params.frameCount, filmProcess: params.filmProcess)
             guard saved else {
-                return outcome(id: id, errorMessageBefore: errorMessageBefore)
+                return outcome(id: id, failureBefore: nil)
             }
             // `ScanProject` has no `directory` field -- the resolved
             // directory lives on `SessionModel.projectDirectory`, a
@@ -975,7 +976,7 @@ public final class ControlChannelDispatcher {
             // branch at all: it is reserved for a save that created the
             // project and then failed to start scanning for a reason that
             // is neither an outright refusal (already handled by
-            // `outcome(id:errorMessageBefore:)` above) nor a pending review
+            // `outcome(id:failureBefore:)` above) nor a pending review
             // -- not reachable from today's `SessionModel`, but D-13's own
             // three-value contract gives a future such case somewhere
             // honest to report it.
@@ -987,17 +988,17 @@ public final class ControlChannelDispatcher {
                 outcome: isPendingReview ? "manualReviewPending" : "started"
             )))
         case .rollCloseCompleted(let id):
-            let errorMessageBefore = sessionModel.lastErrorMessage
+            let failureBefore = sessionModel.failureSequence
             sessionModel.closeCompletedProjectAfterEject()
-            return outcome(id: id, errorMessageBefore: errorMessageBefore)
+            return outcome(id: id, failureBefore: failureBefore)
         case .rollOpen(let id, let params):
-            let errorMessageBefore = sessionModel.lastErrorMessage
+            let failureBefore = sessionModel.failureSequence
             await sessionModel.openProject(directory: params.directory)
-            return outcome(id: id, errorMessageBefore: errorMessageBefore)
+            return outcome(id: id, failureBefore: failureBefore)
         case .rollList(let id):
-            let errorMessageBefore = sessionModel.lastErrorMessage
+            let failureBefore = sessionModel.failureSequence
             await sessionModel.refreshRecentProjects()
-            switch outcome(id: id, errorMessageBefore: errorMessageBefore) {
+            switch outcome(id: id, failureBefore: failureBefore) {
             case .success:
                 return .success(id: id, result: .rollList(ControlRollListResult(
                     projects: sessionModel.recentProjects.map(Self.mapProjectSummary)
@@ -1033,11 +1034,11 @@ public final class ControlChannelDispatcher {
                     Set($0.map(\.frameIndex))
                 }
             ) else {
-                return outcome(id: id, errorMessageBefore: nil)
+                return outcome(id: id, failureBefore: nil)
             }
             if let frames = params.previewDerivedFrames,
                !(await sessionModel.applyPreviewDerivedExposure(frames, reference: solution)) {
-                return outcome(id: id, errorMessageBefore: nil)
+                return outcome(id: id, failureBefore: nil)
             }
             return .success(
                 id: id,
@@ -1054,7 +1055,7 @@ public final class ControlChannelDispatcher {
                 return .failure(id: id, error: ControlErrorPayload(.invalidParams, message: "roll.render output is required."))
             }
             guard let result = await sessionModel.renderRoll(params) else {
-                return outcome(id: id, errorMessageBefore: nil)
+                return outcome(id: id, failureBefore: nil)
             }
             return .success(id: id, result: .rollRenderExport(result))
         case .rollExport(let id, let params):
@@ -1068,7 +1069,7 @@ public final class ControlChannelDispatcher {
                 return .failure(id: id, error: ControlErrorPayload(.invalidParams, message: "roll.export frames must contain positive frame indices."))
             }
             guard let result = await sessionModel.exportRoll(params) else {
-                return outcome(id: id, errorMessageBefore: nil)
+                return outcome(id: id, failureBefore: nil)
             }
             return .success(id: id, result: .rollRenderExport(result))
         case .rollMetadataApply(let id, let params):
@@ -1091,17 +1092,17 @@ public final class ControlChannelDispatcher {
                 ))
             }
             guard let result = await sessionModel.applyMetadataCopies(params) else {
-                return outcome(id: id, errorMessageBefore: nil)
+                return outcome(id: id, failureBefore: nil)
             }
             return .success(id: id, result: .rollMetadataApply(result))
         case .rollVerify(let id, let params):
             guard let report = await sessionModel.verifyRoll(params) else {
-                return outcome(id: id, errorMessageBefore: nil)
+                return outcome(id: id, failureBefore: nil)
             }
             return .success(id: id, result: .rollVerification(report))
         case .rollCollect(let id, let params):
             guard let result = await sessionModel.collectRoll(params) else {
-                return outcome(id: id, errorMessageBefore: nil)
+                return outcome(id: id, failureBefore: nil)
             }
             return .success(id: id, result: .rollCollection(result))
         case .scanStart(let id, let params):
@@ -1151,7 +1152,8 @@ public final class ControlChannelDispatcher {
             if let refusal = gateRefusal(scanReadiness: decision) {
                 return .failure(id: id, error: refusal)
             }
-            let errorMessageBefore = sessionModel.lastErrorMessage
+            let failureBefore = sessionModel.failureSequence
+            let admissionBefore = sessionModel.admissionSequence
             // RESEARCH Pitfall 4: `startMockScan()` is the real GUI Scan
             // button entry point for both real and simulated devices. Route
             // here and nowhere else -- a second "real" scan-start method
@@ -1163,7 +1165,10 @@ public final class ControlChannelDispatcher {
                 onFrameFailure: onFrameFailure,
                 allowedMeterRefusalSlots: allowedMeterRefusalSlots
             )
-            return scanOutcomeResponse(id: id, errorMessageBefore: errorMessageBefore, requestedFrames: requestedFrames)
+            return scanOutcomeResponse(
+                id: id, failureBefore: failureBefore, admissionBefore: admissionBefore,
+                requestedFrames: requestedFrames
+            )
         case .scanStop(let id, let params):
             let mode: String
             switch params.mode ?? "afterCurrentFrame" {
@@ -1188,13 +1193,13 @@ public final class ControlChannelDispatcher {
                     guidance: "There is no active job to stop."
                 ))
             }
-            let errorMessageBefore = sessionModel.lastErrorMessage
+            let failureBefore = sessionModel.failureSequence
             if mode == "immediate" {
                 await sessionModel.stopImmediately()
             } else {
                 await sessionModel.stopAfterCurrentFrame()
             }
-            return outcome(id: id, errorMessageBefore: errorMessageBefore)
+            return outcome(id: id, failureBefore: failureBefore)
         case .scanResume(let id, _):
             // D-22/HEAD-12 (CF-12/CF-13, the 2026-09-07 batch abort): reads
             // the engine's authoritative pendingFrames before evaluating
@@ -1216,16 +1221,19 @@ public final class ControlChannelDispatcher {
             // this dispatcher cannot see and must not attempt to read
             // (RESEARCH: architecturally invisible outside
             // SessionModel.swift) -- this pre-check plus that inner guard
-            // is the complete story; a silent no-op from the inner guard is
-            // reported as success, and the caller can distinguish it via
-            // `job.get`.
-            let errorMessageBefore = sessionModel.lastErrorMessage
+            // protects both stages. Require a fresh admission or a pending
+            // review before acknowledging a resumed scan.
+            let failureBefore = sessionModel.failureSequence
+            let admissionBefore = sessionModel.admissionSequence
             // Captured before the call: `resumeBatch()` sets
             // `selectedFrameIndices = Set(pendingFrames)` itself, so this
             // is the frame set the operator's resume actually targets.
             let requestedFrames = sessionModel.pendingFrames
             await sessionModel.resumeBatch()
-            return scanOutcomeResponse(id: id, errorMessageBefore: errorMessageBefore, requestedFrames: requestedFrames)
+            return scanOutcomeResponse(
+                id: id, failureBefore: failureBefore, admissionBefore: admissionBefore,
+                requestedFrames: requestedFrames
+            )
         case .scannerEject(let id, _):
             // The confirmation check already ran in the preamble above.
             guard sessionModel.hardwareMotionReadiness.allowsMotion else {
@@ -1264,9 +1272,9 @@ public final class ControlChannelDispatcher {
             // own guard is what makes the gate impossible to bypass from
             // any caller, including a future one that forgets to pre-check
             // here.
-            let errorMessageBefore = sessionModel.lastErrorMessage
+            let failureBefore = sessionModel.failureSequence
             await sessionModel.eject()
-            return outcome(id: id, errorMessageBefore: errorMessageBefore)
+            return outcome(id: id, failureBefore: failureBefore)
         case .diagnosticsExport(let id, let params):
             // T-01-20: `params.directory` is a caller-controlled write
             // destination crossing a trust boundary -- this is the only
@@ -1372,8 +1380,8 @@ public final class ControlChannelDispatcher {
     /// called its own literal `refreshAvailableDevices(rescan:)` -- the two
     /// commands share one method call and differ only in that argument
     /// (mirroring the GUI exactly, D-04); this only wraps the outcome.
-    private func scannerListResponse(id: UInt64, errorMessageBefore: String?) -> ControlResponse {
-        switch outcome(id: id, errorMessageBefore: errorMessageBefore) {
+    private func scannerListResponse(id: UInt64, failureBefore: UInt64?) -> ControlResponse {
+        switch outcome(id: id, failureBefore: failureBefore) {
         case .success:
             return .success(id: id, result: .scannerList(
                 ControlScannerListResult(devices: sessionModel.availableDevices)
@@ -1387,8 +1395,8 @@ public final class ControlChannelDispatcher {
     /// `refreshScannerStatus()` -- same success/failure split as
     /// `scannerListResponse` above, wrapping the model's post-refresh
     /// `status` (D-11) instead of `availableDevices`.
-    private func scannerRefreshResponse(id: UInt64, errorMessageBefore: String?) -> ControlResponse {
-        switch outcome(id: id, errorMessageBefore: errorMessageBefore) {
+    private func scannerRefreshResponse(id: UInt64, failureBefore: UInt64?) -> ControlResponse {
+        switch outcome(id: id, failureBefore: failureBefore) {
         case .success:
             return .success(id: id, result: .scannerRefresh(
                 ControlScannerRefreshResult(scanner: sessionModel.status)
@@ -1401,12 +1409,9 @@ public final class ControlChannelDispatcher {
     // MARK: Outcome translation (shared by every mutating arm, Plans 05/06)
 
     /// Turns "what happened during the routed call" into a typed response.
-    /// Compares `sessionModel.lastErrorMessage` against the value captured
-    /// immediately before the call -- never inferred from a return value or
-    /// an unchanged state (RESEARCH Pitfall 1: pre-check, then call, then
-    /// compare). Unchanged means success; a new, non-nil message means the
-    /// call reported a failure through the model's existing
-    /// `lastErrorMessage`/`Self.describe` path.
+    /// A new failure report counts even if its explanation is identical
+    /// to the previous one. A nil sequence denotes an explicit refusal
+    /// from the model, which must never become an empty success.
     ///
     /// A message with a leading `"CODE: "` engine-shaped prefix (the exact
     /// form `SessionModel.describe` writes for an `EngineRequestError`)
@@ -1420,9 +1425,15 @@ public final class ControlChannelDispatcher {
     /// `sessionModel.lastEngineError` (OUT-03) -- the code-match guard below
     /// is what stops a stale retained payload from being misattributed to a
     /// textually similar later failure.
-    private func outcome(id: UInt64, errorMessageBefore: String?) -> ControlResponse {
-        guard let message = sessionModel.lastErrorMessage, message != errorMessageBefore else {
+    private func outcome(id: UInt64, failureBefore: UInt64?) -> ControlResponse {
+        if let failureBefore,
+           sessionModel.failureSequence == failureBefore || sessionModel.lastErrorMessage == nil {
             return .success(id: id, result: .empty(ControlEmptyResult()))
+        }
+        guard let message = sessionModel.lastErrorMessage else {
+            return .failure(id: id, error: ControlErrorPayload(
+                .gateRefused, message: "The requested operation did not finish. Check status before retrying."
+            ))
         }
         if let prefix = Self.parseEngineCodePrefix(message) {
             let recoverable = sessionModel.lastEngineError?.code == prefix.code
@@ -1435,29 +1446,28 @@ public final class ControlChannelDispatcher {
         return .failure(id: id, error: ControlErrorPayload(.gateRefused, message: message, guidance: message))
     }
 
-    /// D-23/HEAD-12: shared by `.scanStart`/`.scanResume` after each has
-    /// already called the exact `SessionModel` method the GUI's own
-    /// Scan/Resume button calls. `outcome(id:errorMessageBefore:)`'s
-    /// `.success` covers both "the scan actually started" and "a flagged
-    /// boundary paused it for review" -- reading `pendingManualReviewScan`
-    /// back out (mirroring `roll.save`'s own D-13 precedent exactly)
-    /// recovers the distinction a bare success cannot. `requestedFrames`
-    /// is the frame set captured *before* the call, since `resumeBatch()`
-    /// mutates `selectedFrameIndices` itself. Never `"failed"`: a failure
-    /// is the `.failure` branch below, not a success carrying one.
+    /// Acknowledges admission, separately from the eventual job outcome.
+    /// Never return an earlier job's ID on a no-op or interrupted start.
     private func scanOutcomeResponse(
-        id: UInt64, errorMessageBefore: String?, requestedFrames: [Int]
+        id: UInt64, failureBefore: UInt64, admissionBefore: UInt64, requestedFrames: [Int]
     ) -> ControlResponse {
-        switch outcome(id: id, errorMessageBefore: errorMessageBefore) {
-        case .success:
-            let isPendingReview = sessionModel.pendingManualReviewScan?.frames == requestedFrames
+        if sessionModel.admissionSequence != admissionBefore,
+           let jobId = sessionModel.lastAdmittedJobId, !jobId.isEmpty {
             return .success(id: id, result: .scanOutcome(ControlScanOutcomeResult(
-                outcome: isPendingReview ? "manualReviewPending" : "started",
-                jobId: isPendingReview ? nil : sessionModel.jobId
+                outcome: "started", jobId: jobId
             )))
-        case .failure(let failureId, let error):
+        }
+        if case .failure(let failureId, let error) = outcome(id: id, failureBefore: failureBefore) {
             return .failure(id: failureId, error: error)
         }
+        if sessionModel.pendingManualReviewScan?.frames == requestedFrames {
+            return .success(id: id, result: .scanOutcome(ControlScanOutcomeResult(
+                outcome: "manualReviewPending", jobId: nil
+            )))
+        }
+        return .failure(id: id, error: ControlErrorPayload(
+            .gateRefused, message: "Scan admission was not confirmed. Check status before retrying."
+        ))
     }
 
     /// Recovers a leading `[A-Z][A-Z0-9_]*` run followed by `": "` -- the
@@ -1799,7 +1809,10 @@ public final class ControlChannelDispatcher {
             ),
             finishedAt: record.finishedAt,
             notAttemptedFrames: record.notAttemptedFrames,
-            skippedFrames: record.skippedFrames
+            skippedFrames: record.skippedFrames,
+            completedFrames: record.completedFrames,
+            failedFrames: record.failedFrames,
+            receiptedFrames: record.receiptedFrames
         )
     }
 

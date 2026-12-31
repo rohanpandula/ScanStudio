@@ -189,7 +189,7 @@ struct Outputs: AsyncParsableCommand {
                     enabled: masterEnabled ?? current.archive.enabled,
                     filenameTemplate: current.archive.filenameTemplate,
                     destination: masterDestination ?? current.archive.destination,
-                    fullCapturePackage: current.archive.fullCapturePackage
+                    fullCapturePackage: masterEnabled == false ? false : current.archive.fullCapturePackage
                 ),
                 rawExport: RawExportRecipe(
                     enabled: rawEnabled ?? current.rawExport.enabled,

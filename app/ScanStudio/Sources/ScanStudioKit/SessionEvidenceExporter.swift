@@ -187,13 +187,13 @@ public enum SessionEvidenceExporter {
     /// held-file checks used by export. The returned bytes are the verified
     /// immutable snapshot; a declared-missing optional returns `nil`.
     public static func verifiedSnapshot(
-        of entry: SessionEvidenceInventoryEntry
+        of entry: SessionEvidenceInventoryEntry, maximumBytes: Int64? = nil
     ) throws -> Data? {
         switch entry.source {
         case .missing:
             return nil
         case .file(let source, let allowedRoot):
-            let snapshot = try readStableFile(source, allowedRoot: allowedRoot)
+            let snapshot = try readStableFile(source, allowedRoot: allowedRoot, maximumBytes: maximumBytes)
             defer {
                 try? snapshot.handle.close()
                 try? snapshot.allowedRoot.handle.close()
@@ -484,8 +484,11 @@ public enum SessionEvidenceExporter {
         return true
     }
 
-    private static func readStableFile(_ source: URL, allowedRoot: URL) throws -> ReadSnapshot {
-        let snapshot = try openStableFile(source, allowedRoot: allowedRoot, maximumBytes: maximumSourceBytes)
+    private static func readStableFile(
+        _ source: URL, allowedRoot: URL, maximumBytes: Int64? = nil
+    ) throws -> ReadSnapshot {
+        let limit = min(maximumBytes ?? maximumSourceBytes, maximumSourceBytes)
+        let snapshot = try openStableFile(source, allowedRoot: allowedRoot, maximumBytes: limit)
         do {
             var data = Data(count: Int(snapshot.state.size))
             var offset = 0

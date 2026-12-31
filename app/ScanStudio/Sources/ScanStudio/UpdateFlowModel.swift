@@ -44,7 +44,8 @@ final class UpdateFlowModel {
     /// construction (it holds just a `URLSessionProtocol`).
     private let downloader: UpdateDownloaderBox
     /// Snapshots/swaps/restores the app bundle (01-03).
-    private let installer: UpdateInstaller
+    private let installer: UpdateInstallerProvider
+    private static let storageHelp = "Updates paused. Check free space and write access to ~/Library/Application Support/ScanStudio/Rollback, then choose Check for Updates."
     /// The running app's stamped version, read from `Bundle.main` at launch.
     private let installedVersion: UpdateVersion
     private let channelDefaultsKey: String
@@ -104,14 +105,15 @@ final class UpdateFlowModel {
     /// this property. The Settings scene disables Install while `true`, and
     /// `install()` also refuses while `true`.
     var jobActive = false
+    private var downloading: Bool { installProgress != nil && pendingInstallURL == nil }
 
     /// Whether a previous-version snapshot exists to restore (01-03).
-    var canRollback: Bool { installer.availableRollback != nil }
+    var canRollback: Bool { !jobActive && !downloading && installer.prepared?.availableRollback != nil }
 
     init(
         checker: any UpdateChecking,
         downloader: UpdateDownloader,
-        installer: UpdateInstaller,
+        installer: UpdateInstallerProvider,
         installedVersion: UpdateVersion,
         channelDefaultsKey: String,
         launchCheckEnabledDefaultsKey: String,
@@ -138,6 +140,7 @@ final class UpdateFlowModel {
         } else {
             launchCheckEnabled = true
         }
+        if installer.rollbackBlocked { checkState = .failed(Self.storageHelp) }
     }
 
     // MARK: - Actions
@@ -151,7 +154,7 @@ final class UpdateFlowModel {
         do {
             let candidate = try await checker.latestCandidate(channel: channel)
             if let candidate, installedVersion < candidate.version {
-                checkState = .updateAvailable(candidate)
+                checkState = installer.rollbackBlocked ? .failed(Self.storageHelp) : .updateAvailable(candidate)
             } else {
                 checkState = .upToDate
             }
@@ -172,6 +175,11 @@ final class UpdateFlowModel {
     /// `LaunchUpdateOfferModel` itself also refuses a second run.
     func checkForUpdateAtLaunch() async {
         await launchOfferModel.checkAtLaunch(launchCheckEnabled: launchCheckEnabled, channel: channel)
+        if installer.rollbackBlocked {
+            checkState = .failed(Self.storageHelp)
+            launchUpdateOffer = nil
+            return
+        }
         launchUpdateOffer = launchOfferModel.offer.candidate
     }
 
@@ -230,6 +238,7 @@ final class UpdateFlowModel {
         }
         installProgress = 0
         do {
+            let installer = try self.installer.prepare()
             let temporaryDirectory = FileManager.default.temporaryDirectory
                 .appendingPathComponent("ScanStudio Updates", isDirectory: true)
             let dmgURL = try await downloader.download(candidate, to: temporaryDirectory)
@@ -266,6 +275,7 @@ final class UpdateFlowModel {
     /// Restores the 01-03 snapshot, if any. Best-effort; never crashes. Clears
     /// the pending-install ("Relaunch Now") marker on success.
     func rollback() async {
+        guard canRollback, let installer = installer.prepared else { return }
         do {
             try installer.restorePrevious()
             pendingInstallURL = nil
@@ -323,7 +333,7 @@ final class UpdateFlowModel {
         case UpdateInstallError.notVerified:
             return "The update could not be verified before install."
         case UpdateInstallError.cannotSnapshot:
-            return "The current app could not be snapshotted for rollback."
+            return Self.storageHelp
         case UpdateInstallError.swapFailed:
             return "The install failed; your previous version is still in place."
         case UpdateInstallError.cannotWriteTarget:
